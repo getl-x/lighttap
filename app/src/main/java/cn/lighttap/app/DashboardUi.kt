@@ -4,6 +4,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
@@ -12,6 +15,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -21,6 +26,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -71,6 +77,7 @@ fun LightTapTheme(content: @Composable () -> Unit) {
 @Composable
 internal fun DashboardHeader(serviceReady: Boolean, onBack: (() -> Unit)?, onBrandTap: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val brandTap by rememberUpdatedState(onBrandTap)
     Surface(color = colors.surface) {
         Column(Modifier.fillMaxWidth().statusBarsPadding()) {
             Row(
@@ -79,14 +86,36 @@ internal fun DashboardHeader(serviceReady: Boolean, onBack: (() -> Unit)?, onBra
             ) {
                 if (onBack != null) TextButton(onClick = onBack, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("返回") }
                 Row(
-                    Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onBrandTap),
+                    Modifier.weight(1f).heightIn(min = 48.dp),
                     horizontalArrangement = Arrangement.spacedBy(9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.size(32.dp).background(colors.primaryContainer, RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
                         DashboardIcon(DashboardGlyph.TARGET, colors.primary, Modifier.size(18.dp))
                     }
-                    Text("轻点", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        "轻点",
+                        modifier = Modifier.pointerInput(Unit) {
+                            awaitEachGesture {
+                                // Compose may target small touch areas from outside their layout bounds.
+                                fun insideTitle(position: Offset) =
+                                    position.x >= 0f && position.x < size.width &&
+                                        position.y >= 0f && position.y < size.height
+
+                                val down = awaitFirstDown()
+                                if (!insideTitle(down.position)) return@awaitEachGesture
+                                down.consume()
+                                val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+                                if (insideTitle(up.position)) {
+                                    up.consume()
+                                    brandTap()
+                                }
+                            }
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
                 }
                 val textColor = if (serviceReady) colors.secondary else colors.tertiary
                 Row(
