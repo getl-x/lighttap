@@ -14,10 +14,15 @@ require(!accessSalt.isNullOrBlank() && !accessDigest.isNullOrBlank()) { "Require
 require(accessSalt.matches(Regex("[A-Za-z0-9+/=]+")) && accessDigest.matches(Regex("[A-Za-z0-9+/=]+"))) { "Invalid build input encoding" }
 val releaseStore = signingValue("storeFile", "SIGNING_STORE_FILE")
 val testVersion = providers.gradleProperty("lighttapTestVersion").orNull
+val previewVersion = providers.gradleProperty("lighttapPreviewVersion").orNull
+if (previewVersion != null) {
+    require(previewVersion.matches(Regex("\\d+\\.\\d+\\.\\d+-preview\\.\\d+"))) { "Invalid preview version" }
+    require(releaseStore != null) { "Preview APKs require local release signing" }
+}
 android {
     namespace = "cn.lighttap.app"
     compileSdk = 36
-    defaultConfig { applicationId = "cn.lighttap.app"; minSdk = 26; targetSdk = 36; versionCode = 34; versionName = "1.2.25"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+    defaultConfig { applicationId = "cn.lighttap.app"; minSdk = 26; targetSdk = 36; versionCode = 35; versionName = "1.2.25"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
     signingConfigs {
         if (releaseStore != null) create("personal") {
             storeFile = rootProject.file(releaseStore)
@@ -36,10 +41,17 @@ android {
             isMinifyEnabled = false
             if (releaseStore != null) signingConfig = signingConfigs.getByName("personal")
         }
+        if (previewVersion != null) create("preview") {
+            initWith(getByName("release"))
+            matchingFallbacks += "release"
+            applicationIdSuffix = ".preview"
+            resValue("string", "app_name", "轻点预览版")
+            resValue("string", "accessibility_service_name", "轻点预览版 · 点击服务")
+        }
     }
     defaultConfig { ndk { abiFilters += listOf("arm64-v8a") } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
-    buildFeatures { compose = true; buildConfig = true; resValues = testVersion != null }
+    buildFeatures { compose = true; buildConfig = true; resValues = testVersion != null || previewVersion != null }
     defaultConfig {
         buildConfigField("String", "ACCESS_SALT", "\"${accessSalt}\"")
         buildConfigField("String", "ACCESS_DIGEST", "\"${accessDigest}\"")
@@ -51,6 +63,10 @@ android {
 androidComponents {
     onVariants(selector().withBuildType("debug")) { variant ->
         testVersion?.let { version -> variant.outputs.forEach { it.versionName.set(version) } }
+    }
+    if (previewVersion != null) {
+        onVariants(selector().withBuildType("release")) { variant -> variant.outputs.forEach { it.versionName.set(previewVersion) } }
+        onVariants(selector().withBuildType("preview")) { variant -> variant.outputs.forEach { it.versionName.set(previewVersion) } }
     }
 }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
