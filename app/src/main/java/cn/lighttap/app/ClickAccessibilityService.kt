@@ -144,7 +144,12 @@ class ClickAccessibilityService : AccessibilityService() {
         if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) stopRun() else toggleRun()
         return true
     }
-    fun openSettings() { engine.pause(); startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)) }
+    fun openSettings(privatePanel: Boolean = false) {
+        engine.pause()
+        startActivity(Intent(this, MainActivity::class.java)
+            .putExtra(EXTRA_OPEN_PRIVATE_PANEL, privatePanel)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+    }
     fun notice(text: String) { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
     private fun interrupt(message: String) { if (connected) { engine.fail(message); model.privateModel.controller?.pause(message, error = true) } }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {

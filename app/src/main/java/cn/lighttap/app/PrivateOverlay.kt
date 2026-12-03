@@ -75,7 +75,7 @@ class PrivateOverlay(private val service: ClickAccessibilityService, private val
             background = GradientDrawable().apply { setColor(LightTapColors.OVERLAY); cornerRadius = dp(18).toFloat() }
             elevation = dp(10).toFloat()
         }
-        val title = TextView(service).apply { text = if (compact) "轻点 · ${if (mode == VisitExecution.FORMAL) "正式运行" else "逐步测试"} · 拖动移动" else "轻点 · 拖动此处移动"; textSize = 12f; maxLines = 2; setTextColor(Color.rgb(200, 192, 255)); setPadding(0, dp(6), 0, dp(if (compact) 4 else 10)) }
+        val title = TextView(service).apply { text = if (compact) "轻点 · ${if (mode == VisitExecution.FORMAL) "正式运行" else "逐步测试"} · 拖动移动" else "轻点 · 拖动此处移动"; textSize = 12f; maxLines = 2; setTextColor(LightTapColors.OVERLAY_ACCENT); setPadding(0, dp(6), 0, dp(if (compact) 4 else 10)) }
         layout.addView(title)
         status = TextView(service).apply { textSize = 12f; maxLines = if (compact) 3 else 12; setPadding(0, 0, 0, dp(6)); layout.addView(this) }
         fun row(vararg buttons: Button) {
