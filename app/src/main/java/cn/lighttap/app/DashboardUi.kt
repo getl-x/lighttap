@@ -7,6 +7,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
@@ -16,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +82,7 @@ fun LightTapTheme(content: @Composable () -> Unit) {
 internal fun DashboardHeader(serviceReady: Boolean, onBack: (() -> Unit)?, onBrandTap: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val brandTap by rememberUpdatedState(onBrandTap)
+    val brandInteraction = remember { MutableInteractionSource() }
     Surface(color = colors.surface) {
         Column(Modifier.fillMaxWidth().statusBarsPadding()) {
             Row(
@@ -95,23 +100,35 @@ internal fun DashboardHeader(serviceReady: Boolean, onBack: (() -> Unit)?, onBra
                     }
                     Text(
                         "轻点",
-                        modifier = Modifier.pointerInput(Unit) {
-                            awaitEachGesture {
-                                // Compose may target small touch areas from outside their layout bounds.
-                                fun insideTitle(position: Offset) =
-                                    position.x >= 0f && position.x < size.width &&
-                                        position.y >= 0f && position.y < size.height
+                        modifier = Modifier.clip(RoundedCornerShape(4.dp))
+                            .indication(brandInteraction, ripple(bounded = true, color = colors.primary))
+                            .pointerInput(brandInteraction) {
+                                awaitEachGesture {
+                                    // Compose may target small touch areas from outside their layout bounds.
+                                    fun insideTitle(position: Offset) =
+                                        position.x >= 0f && position.x < size.width &&
+                                            position.y >= 0f && position.y < size.height
 
-                                val down = awaitFirstDown()
-                                if (!insideTitle(down.position)) return@awaitEachGesture
-                                down.consume()
-                                val up = waitForUpOrCancellation() ?: return@awaitEachGesture
-                                if (insideTitle(up.position)) {
-                                    up.consume()
-                                    brandTap()
+                                    val down = awaitFirstDown()
+                                    if (!insideTitle(down.position)) return@awaitEachGesture
+                                    down.consume()
+                                    val press = PressInteraction.Press(down.position)
+                                    brandInteraction.tryEmit(press)
+                                    var tapped = false
+                                    try {
+                                        val up = waitForUpOrCancellation()
+                                        if (up != null && insideTitle(up.position)) {
+                                            up.consume()
+                                            tapped = true
+                                        }
+                                    } finally {
+                                        brandInteraction.tryEmit(
+                                            if (tapped) PressInteraction.Release(press) else PressInteraction.Cancel(press),
+                                        )
+                                    }
+                                    if (tapped) brandTap()
                                 }
-                            }
-                        },
+                            },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
