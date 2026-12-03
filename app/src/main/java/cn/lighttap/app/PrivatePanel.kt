@@ -9,6 +9,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -86,8 +87,7 @@ internal fun PrivatePanel(model: AppModel, page: DashboardPage, navigate: (Dashb
                     storageError != null -> "设置保存失败"
                     !allReady -> "请完成开始前检查"
                     settings.error() != null -> "请检查运行参数"
-                    verified -> "准备就绪"
-                    else -> "待完成逐步测试"
+                    else -> "请选择运行方式"
                 }
                 RunCard {
                     val colors = MaterialTheme.colorScheme
@@ -110,22 +110,24 @@ internal fun PrivatePanel(model: AppModel, page: DashboardPage, navigate: (Dashb
                             onClick = { controller?.stop() }, modifier = Modifier.fillMaxWidth(),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.error),
                         ) { Text("停止任务") }
-                    } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            val test = { controller?.arm(VisitExecution.STEP_TEST); Unit }
-                            val button = Modifier.weight(1f).heightIn(min = 48.dp)
-                            val padding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                            if (verified) {
-                                OutlinedButton(onClick = test, enabled = canArm, contentPadding = padding, modifier = button) { Text("逐步测试") }
-                            } else {
-                                Button(onClick = test, enabled = canArm, contentPadding = padding, modifier = button) { Text("逐步测试") }
-                            }
-                            Button(
-                                onClick = { controller?.arm(VisitExecution.FORMAL) }, enabled = canArm && verified,
-                                contentPadding = padding, modifier = button,
-                            ) { Text(if (settings.recognition == VisitRecognition.IMAGE) "图像备用运行" else "正式运行") }
-                        }
-                        Text("选择模式后，切到待办页，再通过悬浮控制条开始。", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                if (!state.active) {
+                    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                        VisitModeCard(
+                            glyph = DashboardGlyph.LIST, title = "逐步测试",
+                            description = "每一步停下来确认，提交前由你放行。",
+                            action = "进入逐步测试", enabled = canArm, emphasized = !verified,
+                        ) { controller?.arm(VisitExecution.STEP_TEST) }
+                        VisitModeCard(
+                            glyph = DashboardGlyph.TIMER,
+                            title = if (settings.recognition == VisitRecognition.IMAGE) "正式运行 · 图像备用" else "正式运行",
+                            description = if (verified) "按运行设置执行，控制条显示进度和提交倒计时。"
+                                else "完成并确认当前识别方式的逐步测试后可用。",
+                            action = "进入正式运行", enabled = canArm && verified, emphasized = verified,
+                        ) { controller?.arm(VisitExecution.FORMAL) }
+                        Text("选择方式后，回到待办列表，用悬浮控制条开始。", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 ToolCard("准备与管理", compact = true) {
@@ -160,6 +162,37 @@ internal fun PrivatePanel(model: AppModel, page: DashboardPage, navigate: (Dashb
             VisitRecords(model, state, probe, service != null, cacheBusy)
         }
         else -> Unit
+    }
+}
+
+@Composable
+private fun VisitModeCard(
+    glyph: DashboardGlyph, title: String, description: String, action: String,
+    enabled: Boolean, emphasized: Boolean, onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(17.dp),
+        color = colors.surface, border = BorderStroke(1.dp, colors.outlineVariant),
+    ) {
+        Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(11.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(38.dp).background(if (emphasized) colors.primaryContainer else colors.surfaceVariant, RoundedCornerShape(11.dp)),
+                    contentAlignment = Alignment.Center,
+                ) { DashboardIcon(glyph, if (emphasized) colors.onPrimaryContainer else colors.onSurfaceVariant) }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(description, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            val button = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            if (emphasized) {
+                Button(onClick = onClick, enabled = enabled, modifier = button) { Text(action) }
+            } else {
+                OutlinedButton(onClick = onClick, enabled = enabled, modifier = button) { Text(action) }
+            }
+        }
     }
 }
 
