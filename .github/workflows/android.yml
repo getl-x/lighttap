@@ -128,8 +128,6 @@ jobs:
 
           测试版与正式版可以并存。首次安装后，请为「轻点测试版」启用点击服务并配置测试任务。
 
-          此版本用于验证走访按钮点击、表单读取、滚动恢复和提交保护。
-
           [构建记录](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})
           EOF
           gh release create "$GITHUB_REF_NAME" "lighttap-$version-test.apk" SHA256SUMS.txt \
