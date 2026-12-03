@@ -178,6 +178,7 @@ private fun Dashboard(
                     DashboardPage.HOME -> {
                         PageHeading("工作台", "普通连点")
                         RunCard(showTarget = true) {
+                            val colors = MaterialTheme.colorScheme
                             val status = when (runtime.status) {
                                 RunStatus.IDLE -> if (service == null) "点击服务未开启" else "待开始"
                                 RunStatus.RUNNING -> "运行中"
@@ -187,11 +188,11 @@ private fun Dashboard(
                             RunCardStatus(status)
                             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text("当前方案", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                                Text("${config.mode.title}模式 · ${config.points.count { it.enabled }} 个已启用动作", color = CardMuted, style = MaterialTheme.typography.bodySmall)
+                                Text("${config.mode.title}模式 · ${config.points.count { it.enabled }} 个已启用动作", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                             }
-                            HorizontalDivider(color = CardMuted.copy(alpha = .24f))
+                            HorizontalDivider(color = colors.outlineVariant)
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Text("停止条件", modifier = Modifier.weight(1f), color = CardMuted, style = MaterialTheme.typography.bodySmall)
+                                Text("停止条件", modifier = Modifier.weight(1f), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                                 Text(when (config.stopMode) {
                                     StopMode.MANUAL -> "手动停止"
                                     StopMode.ROUNDS -> "完成 ${config.roundLimit} 轮"
@@ -200,12 +201,11 @@ private fun Dashboard(
                             }
                             if (runtime.status != RunStatus.IDLE) {
                                 Text("${runtime.rounds} 轮 · ${runtime.elapsedMs / 1000} 秒", style = MaterialTheme.typography.bodySmall)
-                                Text(runtime.message, color = CardMuted, style = MaterialTheme.typography.bodySmall)
+                                Text(runtime.message, color = if (runtime.status == RunStatus.ERROR) colors.error else colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                             }
                             Button(
                                 onClick = { if (service == null) explainService = true else service?.showOverlay() },
                                 enabled = loaded, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                                colors = runButtonColors(primary = true),
                             ) {
                                 Text(when {
                                     !loaded -> "正在读取配置…"
@@ -217,9 +217,12 @@ private fun Dashboard(
                             if (runtime.status == RunStatus.PAUSED || runtime.status == RunStatus.RUNNING) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (runtime.status == RunStatus.RUNNING) {
-                                        Button(onClick = { service?.pauseRun() }, colors = runButtonColors(false), modifier = Modifier.weight(1f)) { Text("暂停") }
+                                        OutlinedButton(onClick = { service?.pauseRun() }, modifier = Modifier.weight(1f)) { Text("暂停") }
                                     }
-                                    Button(onClick = { service?.stopRun() }, colors = runButtonColors(false), modifier = Modifier.weight(1f)) { Text("停止") }
+                                    OutlinedButton(
+                                        onClick = { service?.stopRun() }, modifier = Modifier.weight(1f),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.error),
+                                    ) { Text("停止") }
                                 }
                             }
                         }

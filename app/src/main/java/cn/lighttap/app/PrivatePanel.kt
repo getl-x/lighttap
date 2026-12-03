@@ -90,34 +90,42 @@ internal fun PrivatePanel(model: AppModel, page: DashboardPage, navigate: (Dashb
                     else -> "待完成逐步测试"
                 }
                 RunCard {
+                    val colors = MaterialTheme.colorScheme
                     RunCardStatus(if (state.active || state.rounds > 0) "运行状态 · ${state.rounds} 轮成功" else "运行状态")
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(status, style = if (state.active) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                         val recognition = if (settings.recognition == VisitRecognition.IMAGE) "图像识别" else "控件识别"
                         val mode = if (settings.mode == VisitRunMode.COUNT) "目标 ${settings.countText} 轮" else settings.mode.label
-                        Text("$recognition · $mode · 间隔 ${settings.waitText} 秒", color = CardMuted, style = MaterialTheme.typography.bodySmall)
+                        Text("$recognition · $mode · 间隔 ${settings.waitText} 秒", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     }
-                    storageError?.let { Text(it, color = CardMuted, style = MaterialTheme.typography.bodySmall) }
+                    storageError?.let { Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall) }
                     if (state.active) {
-                        if (state.pendingSubmission) Text("正在等待返回待办页，期间不会再次提交。", color = CardMuted)
+                        if (state.pendingSubmission) Text("正在等待返回待办页，期间不会再次提交。", color = colors.tertiary)
                         if (state.step == VisitStep.SUBMIT && state.remainingWaitMs > 0) {
                             Text("提交间隔剩余 ${countdown(state.remainingWaitMs)}", style = MaterialTheme.typography.titleMedium)
                         }
-                        Text("下一步：${state.step.title}", color = CardMuted)
-                        Text("返回目标应用，通过控制条继续或暂停。", color = CardMuted, style = MaterialTheme.typography.bodySmall)
-                        Button(onClick = { controller?.stop() }, colors = runButtonColors(false), modifier = Modifier.fillMaxWidth()) { Text("停止任务") }
+                        Text("下一步：${state.step.title}", color = colors.onSurfaceVariant)
+                        Text("返回目标应用，通过控制条继续或暂停。", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        OutlinedButton(
+                            onClick = { controller?.stop() }, modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.error),
+                        ) { Text("停止任务") }
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val test = { controller?.arm(VisitExecution.STEP_TEST); Unit }
+                            val button = Modifier.weight(1f).heightIn(min = 48.dp)
+                            val padding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                            if (verified) {
+                                OutlinedButton(onClick = test, enabled = canArm, contentPadding = padding, modifier = button) { Text("逐步测试") }
+                            } else {
+                                Button(onClick = test, enabled = canArm, contentPadding = padding, modifier = button) { Text("逐步测试") }
+                            }
                             Button(
-                                onClick = { controller?.arm(VisitExecution.STEP_TEST) }, enabled = canArm, colors = runButtonColors(!verified),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                            ) { Text("逐步测试") }
-                            Button(
-                                onClick = { controller?.arm(VisitExecution.FORMAL) }, enabled = canArm && verified, colors = runButtonColors(true),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                onClick = { controller?.arm(VisitExecution.FORMAL) }, enabled = canArm && verified,
+                                contentPadding = padding, modifier = button,
                             ) { Text(if (settings.recognition == VisitRecognition.IMAGE) "图像备用运行" else "正式运行") }
                         }
-                        Text("选择模式后，切到待办页，再通过悬浮控制条开始。", color = CardMuted, style = MaterialTheme.typography.bodySmall)
+                        Text("选择模式后，切到待办页，再通过悬浮控制条开始。", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 ToolCard("准备与管理", compact = true) {

@@ -163,7 +163,7 @@ class OverlayController(private val service: ClickAccessibilityService) {
             text = service.getString(if (point.type != ActionType.SWIPE) R.string.marker_number else if (endpoint) R.string.marker_end else R.string.marker_start, index + 1); textSize = 14f; gravity = Gravity.CENTER
             setTypeface(null, Typeface.BOLD); setTextColor(Color.WHITE)
             contentDescription = "点击点 ${index + 1}，长按删除，拖动调整"
-            background = shape(if (!point.enabled) Color.GRAY else if (endpoint) Color.rgb(35, 129, 105) else LightTapColors.PRIMARY, 36).apply { setStroke(dp(2), Color.WHITE) }
+            background = shape(if (!point.enabled) Color.GRAY else if (endpoint) LightTapColors.MARKER_ENDPOINT else LightTapColors.PRIMARY, 36).apply { setStroke(dp(2), Color.WHITE) }
             alpha = service.appModel.config.value.overlayOpacity / 100f
             elevation = dp(5).toFloat()
             setOnLongClickListener { service.appModel.edit { c -> c.copy(points = c.points.filterNot { it.id == point.id }) }; true }

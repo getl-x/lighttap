@@ -1,5 +1,6 @@
 package cn.lighttap.app
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -37,31 +38,28 @@ internal enum class DashboardPage {
 
 internal enum class DashboardGlyph { HOME, LIST, CASE, SETTINGS, TIMER, TARGET, CHECK, HISTORY, HOUSE }
 
-internal val CardInk = Color(0xFFF1F8EF)
-internal val CardMuted = Color(0xFFDAEDDA)
-private val CardGreen = Color(LightTapColors.OVERLAY)
-private val Accent = Color(LightTapColors.OVERLAY_ACCENT)
-
 @Composable
 fun LightTapTheme(content: @Composable () -> Unit) {
     val colors = if (isSystemInDarkTheme()) darkColorScheme(
-        primary = Color(0xFFDAFFA3), onPrimary = Color(0xFF23391F),
-        primaryContainer = Color(0xFF33482D), onPrimaryContainer = Color(0xFFDAFFA3),
-        secondary = Color(0xFFA2DDB6), tertiary = Color(0xFFF1C77F),
-        background = Color(0xFF161F1B), onBackground = CardInk,
-        surface = Color(0xFF202B25), onSurface = CardInk,
-        surfaceVariant = Color(0xFF27362D), onSurfaceVariant = Color(0xFFAFC0B2),
-        outline = Color(0xFF6D8374), outlineVariant = Color(0xFF37483D),
-        error = Color(0xFFFFB4AA),
+        primary = Color(0xFFB8C8FF), onPrimary = Color(0xFF172956),
+        primaryContainer = Color(0xFF263451), onPrimaryContainer = Color(0xFFDCE5FF),
+        secondary = Color(0xFFA4DCC0), tertiary = Color(0xFFF1C77F),
+        background = Color(0xFF141923), onBackground = Color(0xFFEEF2FA),
+        surface = Color(0xFF1D2330), onSurface = Color(0xFFEEF2FA),
+        surfaceVariant = Color(0xFF2B3445), onSurfaceVariant = Color(0xFFBDC8DB),
+        surfaceContainer = Color(0xFF232A38), surfaceContainerHigh = Color(0xFF2B3445),
+        outline = Color(0xFF8D9AB1), outlineVariant = Color(0xFF3C4960),
+        error = Color(0xFFFFB4AA), onError = Color(0xFF5A120D),
     ) else lightColorScheme(
         primary = Color(LightTapColors.PRIMARY), onPrimary = Color.White,
-        primaryContainer = Color(0xFFE5F0D8), onPrimaryContainer = Color(0xFF21432D),
+        primaryContainer = Color(0xFFEBF0FF), onPrimaryContainer = Color(0xFF223B85),
         secondary = Color(LightTapColors.SUCCESS), tertiary = Color(0xFF765014),
         background = Color(LightTapColors.CANVAS), onBackground = Color(LightTapColors.INK),
         surface = Color.White, onSurface = Color(LightTapColors.INK),
-        surfaceVariant = Color(0xFFEDF2E8), onSurfaceVariant = Color(LightTapColors.MUTED),
-        outline = Color(0xFF758478), outlineVariant = Color(0xFFDCE4D8),
-        error = Color(LightTapColors.ERROR),
+        surfaceVariant = Color(0xFFF0F3F9), onSurfaceVariant = Color(LightTapColors.MUTED),
+        surfaceContainer = Color(0xFFF3F5FA), surfaceContainerHigh = Color(0xFFECF0F7),
+        outline = Color(0xFF748198), outlineVariant = Color(0xFFD8E0EF),
+        error = Color(LightTapColors.ERROR), onError = Color.White,
     )
     MaterialTheme(
         colorScheme = colors,
@@ -85,8 +83,8 @@ internal fun DashboardHeader(serviceReady: Boolean, onBack: (() -> Unit)?, onBra
                     horizontalArrangement = Arrangement.spacedBy(9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(Modifier.size(32.dp).background(CardGreen, RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
-                        DashboardIcon(DashboardGlyph.TARGET, Accent, Modifier.size(18.dp))
+                    Box(Modifier.size(32.dp).background(colors.primaryContainer, RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
+                        DashboardIcon(DashboardGlyph.TARGET, colors.primary, Modifier.size(18.dp))
                     }
                     Text("轻点", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
@@ -170,14 +168,20 @@ internal fun DashboardLink(glyph: DashboardGlyph, title: String, detail: String,
 
 @Composable
 internal fun RunCard(showTarget: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
-    Surface(color = CardGreen, contentColor = CardInk, shape = RoundedCornerShape(24.dp)) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        color = colors.primaryContainer,
+        contentColor = colors.onSurface,
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, colors.outlineVariant),
+    ) {
         Box(Modifier.fillMaxWidth()) {
-            if (showTarget) Canvas(Modifier.align(Alignment.TopEnd).size(148.dp).padding(end = 16.dp, top = 5.dp)) {
+            if (showTarget) Canvas(Modifier.align(Alignment.TopEnd).size(136.dp).padding(end = 16.dp, top = 6.dp)) {
                 val center = Offset(size.width * .58f, size.height * .45f)
                 for (ring in 1..4) {
-                    drawCircle(Accent.copy(alpha = .40f - ring * .07f), radius = size.width * .11f * ring, center = center, style = Stroke(1.dp.toPx()))
+                    drawCircle(colors.primary.copy(alpha = .23f - ring * .035f), radius = size.width * .11f * ring, center = center, style = Stroke(1.dp.toPx()))
                 }
-                drawCircle(Accent, radius = 4.dp.toPx(), center = center)
+                drawCircle(colors.primary.copy(alpha = .38f), radius = 3.dp.toPx(), center = center)
             }
             Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
         }
@@ -186,18 +190,12 @@ internal fun RunCard(showTarget: Boolean = false, content: @Composable ColumnSco
 
 @Composable
 internal fun RunCardStatus(label: String) {
+    val tint = MaterialTheme.colorScheme.onPrimaryContainer
     Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(6.dp).background(Accent, CircleShape))
-        Text(label, style = MaterialTheme.typography.labelMedium, color = CardMuted)
+        Box(Modifier.size(6.dp).background(tint, CircleShape))
+        Text(label, style = MaterialTheme.typography.labelMedium, color = tint)
     }
 }
-
-internal fun runButtonColors(primary: Boolean): ButtonColors = ButtonColors(
-    containerColor = if (primary) Accent else Color(LightTapColors.OVERLAY_SECONDARY),
-    contentColor = if (primary) Color(LightTapColors.INK) else CardInk,
-    disabledContainerColor = Color(0xFF2C473B),
-    disabledContentColor = Color(0xFFC1CEBF),
-)
 
 @Composable
 internal fun DashboardIcon(glyph: DashboardGlyph, color: Color, modifier: Modifier = Modifier.size(18.dp)) {
