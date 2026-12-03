@@ -3,6 +3,7 @@ package cn.lighttap.app
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,10 +24,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@Composable internal fun ToolCard(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, fontWeight = FontWeight.Bold, fontSize = 16.sp); content()
+@Composable internal fun ToolCard(title: String, compact: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(17.dp), color = colors.surface,
+        border = BorderStroke(1.dp, colors.outlineVariant), modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 0.dp else 8.dp)) {
+            Text(title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
+            if (compact) Spacer(Modifier.height(4.dp))
+            content()
         }
     }
 }
@@ -92,32 +100,38 @@ import kotlinx.coroutines.withContext
             working = false
         }
     }
-    ToolCard("我的方案 · ${profiles.size}/30") {
-        Text("当前编辑自动保存；命名方案保存独立快照。载入、覆盖和删除前会再次确认。", style = MaterialTheme.typography.bodySmall)
+    ToolCard("当前配置") {
         if (saving) Text("正在保存到本机…", style = MaterialTheme.typography.bodySmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(enabled = editable && !working && profiles.size < 30, onClick = { renameId = null; name = ""; nameDialog = true }) { Text("另存方案") }
-            OutlinedButton(enabled = editable && !working, onClick = { importer.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }) { Text("导入") }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(enabled = editable && !working, onClick = {
-                export(listOf(ClickProfile("current", "当前方案", model.config.value)), "轻点-当前方案.json")
-            }) { Text("导出当前") }
-            TextButton(enabled = editable && !working && profiles.isNotEmpty(), onClick = {
-                export(profiles, "轻点-方案备份.json")
-            }) { Text("导出方案库") }
-        }
-        profiles.forEach { p ->
-            HorizontalDivider()
-            Text(p.name, fontWeight = FontWeight.Medium)
-            Text("${p.config.mode.title} · ${p.config.points.size} 个动作", style = MaterialTheme.typography.bodySmall)
-            Row {
+        else Text("当前动作和执行条件自动保存。", style = MaterialTheme.typography.bodySmall)
+        Button(enabled = editable && !working && profiles.size < 30, onClick = { renameId = null; name = ""; nameDialog = true }) { Text("另存当前方案") }
+    }
+    ToolCard("已保存方案 · ${profiles.size}/30") {
+        if (profiles.isEmpty()) Text("另存当前方案后，可在这里载入。", style = MaterialTheme.typography.bodySmall)
+        profiles.forEachIndexed { index, p ->
+            if (index > 0) HorizontalDivider()
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(end = 4.dp)) {
+                    Text(p.name, fontWeight = FontWeight.Medium)
+                    Text("${p.config.mode.title} · ${p.config.points.size} 个动作", style = MaterialTheme.typography.bodySmall)
+                }
                 TextButton(enabled = editable && !working, onClick = { confirm = "载入「${p.name}」并替换当前配置？任务进度将清零，可用撤销恢复配置。" to { model.loadProfile(p) } }) { Text("载入") }
-                TextButton(enabled = editable && !working, onClick = { confirm = "用当前配置覆盖「${p.name}」？" to { model.saveProfile(p.name, p.id) } }) { Text("覆盖") }
-                TextButton(enabled = editable && !working, onClick = { renameId = p.id; name = p.name; nameDialog = true }) { Text("改名") }
-                TextButton(enabled = editable && !working, onClick = { confirm = "删除「${p.name}」？" to { model.deleteProfile(p.id) } }) { Text("删除") }
+                MoreActions(editable && !working) { close ->
+                    DropdownMenuItem(text = { Text("用当前配置覆盖") }, onClick = { close(); confirm = "用当前配置覆盖「${p.name}」？" to { model.saveProfile(p.name, p.id) } })
+                    DropdownMenuItem(text = { Text("修改名称") }, onClick = { close(); renameId = p.id; name = p.name; nameDialog = true })
+                    DropdownMenuItem(text = { Text("删除方案", color = MaterialTheme.colorScheme.error) }, onClick = { close(); confirm = "删除「${p.name}」？" to { model.deleteProfile(p.id) } })
+                }
             }
         }
+    }
+    ToolCard("导入与备份") {
+        Text("导入文件会添加到方案库。", style = MaterialTheme.typography.bodySmall)
+        TextButton(enabled = editable && !working, onClick = { importer.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }) { Text("导入方案") }
+        TextButton(enabled = editable && !working, onClick = {
+            export(listOf(ClickProfile("current", "当前方案", model.config.value)), "轻点-当前方案.json")
+        }) { Text("导出当前配置") }
+        TextButton(enabled = editable && !working && profiles.isNotEmpty(), onClick = {
+            export(profiles, "轻点-方案备份.json")
+        }) { Text("导出方案库") }
     }
     if (nameDialog) AlertDialog(onDismissRequest = { nameDialog = false }, title = { Text(if (renameId == null) "保存为新方案" else "修改方案名称") }, text = {
         OutlinedTextField(value = name, onValueChange = { name = it.take(40) }, singleLine = true, label = { Text("名称（最多 40 字）") })
@@ -146,12 +160,26 @@ import kotlinx.coroutines.withContext
                     if (p.type != ActionType.WAIT) Text("(${p.x.toInt()}, ${p.y.toInt()})" + if (p.type == ActionType.SWIPE) " → (${p.endX.toInt()}, ${p.endY.toInt()})" else "", style = MaterialTheme.typography.bodySmall)
                 }
                 TextButton(enabled = editable, onClick = { editing = p }) { Text("编辑") }
-            }
-            Row {
-                TextButton(enabled = editable && index > 0, onClick = { model.edit { c -> c.copy(points = c.points.toMutableList().apply { add(index - 1, removeAt(index)) }) } }) { Text("上移") }
-                TextButton(enabled = editable && index < config.points.lastIndex, onClick = { model.edit { c -> c.copy(points = c.points.toMutableList().apply { add(index + 1, removeAt(index)) }) } }) { Text("下移") }
-                TextButton(enabled = editable && config.points.size < MAX_ACTIONS, onClick = { model.edit { c -> c.copy(points = c.points.toMutableList().apply { add(index + 1, p.copy(id = (c.points.maxOfOrNull { it.id } ?: 0) + 1)) }) } }) { Text("复制") }
-                TextButton(enabled = editable, onClick = { model.edit { c -> c.copy(points = c.points.filterNot { it.id == p.id }) } }) { Text("删除") }
+                key(p.id) {
+                    MoreActions(editable) { close ->
+                        DropdownMenuItem(text = { Text("上移") }, enabled = index > 0, onClick = {
+                            close()
+                            model.edit { c -> c.copy(points = c.points.toMutableList().apply { add(index - 1, removeAt(index)) }) }
+                        })
+                        DropdownMenuItem(text = { Text("下移") }, enabled = index < config.points.lastIndex, onClick = {
+                            close()
+                            model.edit { c -> c.copy(points = c.points.toMutableList().apply { add(index + 1, removeAt(index)) }) }
+                        })
+                        DropdownMenuItem(text = { Text("复制") }, enabled = config.points.size < MAX_ACTIONS, onClick = {
+                            close()
+                            model.edit { c -> c.copy(points = c.points.toMutableList().apply { add(index + 1, p.copy(id = (c.points.maxOfOrNull { it.id } ?: 0) + 1)) }) }
+                        })
+                        DropdownMenuItem(text = { Text("删除动作", color = MaterialTheme.colorScheme.error) }, onClick = {
+                            close()
+                            model.edit { c -> c.copy(points = c.points.filterNot { it.id == p.id }) }
+                        })
+                    }
+                }
             }
         }
         Row {
@@ -168,22 +196,31 @@ import kotlinx.coroutines.withContext
     } }
 }
 
-@Composable fun AdvancedSettings(model: AppModel, editable: Boolean) {
+@Composable
+private fun MoreActions(enabled: Boolean, content: @Composable ColumnScope.(close: () -> Unit) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val close: () -> Unit = { expanded = false }
+    Box {
+        TextButton(enabled = enabled, onClick = { expanded = true }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("更多") }
+        DropdownMenu(expanded = enabled && expanded, onDismissRequest = close) { content(close) }
+    }
+}
+
+@Composable internal fun ControlSettings(model: AppModel, editable: Boolean) {
     val config by model.config.collectAsStateWithLifecycle()
-    ToolCard("时序与控制") {
-        NumberRow("启动倒计时", config.startDelayMs / 1000, 0, 86_400, "秒", editable) { n -> model.edit { it.copy(startDelayMs = n * 1000) } }
-        NumberRow("每轮额外等待", config.roundDelayMs / 1000, 0, 86_400, "秒", editable) { n -> model.edit { it.copy(roundDelayMs = n * 1000) } }
+    ToolCard("运行控制") {
         ToggleRow("运行时保持亮屏", "仅在普通任务运行时生效，暂停或停止后恢复系统设置。", config.keepScreenOn, editable) { v -> model.edit { it.copy(keepScreenOn = v) } }
         ToggleRow("音量键控制", "控制条显示时：音量上开始/暂停，音量下停止；可能需重新开启点击服务。", config.volumeKeys, editable) { v -> model.edit { it.copy(volumeKeys = v) } }
+    }
+    ToolCard("悬浮外观") {
         NumberRow("悬浮透明度", config.overlayOpacity.toLong(), 35, 100, "%", editable) { n -> model.edit { it.copy(overlayOpacity = n.toInt()) } }
         NumberRow("点位标记大小", config.markerSizeDp.toLong(), 28, 72, "dp", editable) { n -> model.edit { it.copy(markerSizeDp = n.toInt()) } }
-        Text("暂停会冻结等待；有效运行时长包含启动及轮间等待。停止后不再派发新动作，已经发出的手势会自然结束（最长约 20 秒）。", style = MaterialTheme.typography.bodySmall)
     }
 }
 @Composable private fun ToggleRow(title: String, hint: String, checked: Boolean, enabled: Boolean, change: (Boolean) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(title); Text(hint, style = MaterialTheme.typography.bodySmall) }; Switch(checked = checked, enabled = enabled, onCheckedChange = change) }
 }
-@Composable private fun NumberRow(title: String, value: Long, min: Long, max: Long, unit: String, enabled: Boolean, save: (Long) -> Unit) {
+@Composable internal fun NumberRow(title: String, value: Long, min: Long, max: Long, unit: String, enabled: Boolean, save: (Long) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) { Text(title, Modifier.weight(1f)); TextButton(enabled = enabled, onClick = { open = true }) { Text("$value $unit ›") } }
     if (open) NumberDialog(title, value, min, max, unit, enabled, { open = false }, save)

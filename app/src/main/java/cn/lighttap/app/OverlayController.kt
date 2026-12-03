@@ -85,7 +85,7 @@ class OverlayController(private val service: ClickAccessibilityService) {
         }
         val title = TextView(service).apply {
             text = if (collapsed) "轻点 ↕" else "● 轻点   按住此处移动"
-            setTextColor(Color.rgb(193, 186, 255)); textSize = if (collapsed) 11f else 13f
+            setTextColor(LightTapColors.OVERLAY_ACCENT); textSize = if (collapsed) 11f else 13f
             setPadding(dp(4), dp(8), dp(4), dp(8)); setTypeface(null, Typeface.BOLD)
         }
         layout.addView(title)
@@ -163,7 +163,7 @@ class OverlayController(private val service: ClickAccessibilityService) {
             text = service.getString(if (point.type != ActionType.SWIPE) R.string.marker_number else if (endpoint) R.string.marker_end else R.string.marker_start, index + 1); textSize = 14f; gravity = Gravity.CENTER
             setTypeface(null, Typeface.BOLD); setTextColor(Color.WHITE)
             contentDescription = "点击点 ${index + 1}，长按删除，拖动调整"
-            background = shape(if (!point.enabled) Color.GRAY else if (endpoint) Color.rgb(35, 129, 105) else Color.argb(225, 93, 84, 217), 36).apply { setStroke(dp(2), Color.WHITE) }
+            background = shape(if (!point.enabled) Color.GRAY else if (endpoint) LightTapColors.MARKER_ENDPOINT else LightTapColors.PRIMARY, 36).apply { setStroke(dp(2), Color.WHITE) }
             alpha = service.appModel.config.value.overlayOpacity / 100f
             elevation = dp(5).toFloat()
             setOnLongClickListener { service.appModel.edit { c -> c.copy(points = c.points.filterNot { it.id == point.id }) }; true }

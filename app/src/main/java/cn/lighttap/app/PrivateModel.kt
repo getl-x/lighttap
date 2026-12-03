@@ -282,7 +282,7 @@ class PrivateController(private val service: ClickAccessibilityService, private 
         workReminder.show(event)
         vibration.remindBeforeBreak()
     }
-    fun openPanel() { pause("已返回设置页，请查看后手动继续"); service.openSettings() }
+    fun openPanel() { pause("已返回设置页，请查看后手动继续"); service.openSettings(privatePanel = true) }
     fun foregroundChanged(packageName: String) {
         if (runner.state.value.busy && packageName.isNotBlank() && packageName != PrivateModel.TARGET && packageName != service.packageName) {
             val inputMethod = service.getSystemService(android.view.inputmethod.InputMethodManager::class.java).enabledInputMethodList.any { it.packageName == packageName }
