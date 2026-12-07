@@ -50,9 +50,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.hasExtra(EXTRA_OPEN_PRIVATE_PANEL)) {
-            requestedPage.value = if (intent.getBooleanExtra(EXTRA_OPEN_PRIVATE_PANEL, false)) DashboardPage.SPECIAL else DashboardPage.HOME
-        }
+        pageFromIntent(intent)?.let { requestedPage.value = it }
+    }
+
+    private fun pageFromIntent(intent: Intent): DashboardPage? = when {
+        intent.getBooleanExtra(EXTRA_OPEN_PRIVATE_PANEL, false) -> DashboardPage.SPECIAL
+        intent.hasExtra(EXTRA_OPEN_PRIVATE_PANEL) -> DashboardPage.HOME
+        else -> null
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -60,12 +64,11 @@ class MainActivity : ComponentActivity() {
         enableLightTapEdgeToEdge()
         appModel.privateModel.session.attachTask(taskId, savedInstanceState != null)
         if (!appModel.privateModel.session.unlocked.value) appModel.privateModel.controller?.stopAndHide()
-        if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_OPEN_PRIVATE_PANEL, false)) {
-            requestedPage.value = DashboardPage.SPECIAL
-        }
+        if (savedInstanceState == null) requestedPage.value = pageFromIntent(intent)
         setContent {
             LightTapTheme {
-                val unlocked by appModel.privateModel.session.unlocked.collectAsStateWithLifecycle()
+                val session = appModel.privateModel.session
+                val unlocked by session.unlocked.collectAsStateWithLifecycle()
                 val request by requestedPage.collectAsStateWithLifecycle()
                 var page by rememberSaveable { mutableStateOf(DashboardPage.HOME) }
                 var prompt by rememberSaveable { mutableStateOf(false) }
@@ -74,28 +77,30 @@ class MainActivity : ComponentActivity() {
                 var error by remember { mutableStateOf(false) }
                 val scope = rememberCoroutineScope()
                 val taps = remember { EntryTapCounter(SystemClock::elapsedRealtime) }
-                val activePage = if (!unlocked && page.root == DashboardPage.SPECIAL) DashboardPage.HOME else page
-                LaunchedEffect(request, unlocked) {
-                    request?.let {
-                        page = if (it == DashboardPage.SPECIAL && !unlocked) DashboardPage.HOME else it
-                        requestedPage.value = null
-                    }
-                    if (!unlocked && page.root == DashboardPage.SPECIAL) page = DashboardPage.HOME
+                fun authorizedPage(destination: DashboardPage): DashboardPage = when {
+                    destination.root == DashboardPage.SPECIAL && !unlocked -> DashboardPage.HOME
+                    destination == DashboardPage.DEBUG -> DashboardPage.HOME
+                    else -> destination
                 }
-                BackHandler(enabled = activePage != activePage.root || activePage != DashboardPage.HOME || unlocked) {
+                val activePage = authorizedPage(page)
+                LaunchedEffect(request, unlocked) {
+                    page = authorizedPage(request ?: page)
+                    if (request != null) requestedPage.value = null
+                }
+                BackHandler(enabled = activePage != DashboardPage.HOME || unlocked) {
                     when {
                         activePage != activePage.root -> page = activePage.root
-                        unlocked && activePage.root == DashboardPage.SPECIAL -> moveTaskToBack(true)
+                        activePage == DashboardPage.SPECIAL -> moveTaskToBack(true)
                         activePage != DashboardPage.HOME -> page = DashboardPage.HOME
                         else -> moveTaskToBack(true)
                     }
                 }
                 Dashboard(
                     model = appModel, page = activePage, unlocked = unlocked,
-                    navigate = { page = it },
+                    navigate = { page = authorizedPage(it) },
                     openAccessibility = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
                     openTest = { startActivity(Intent(this, TouchTestActivity::class.java)) },
-                    titleTap = { if (!unlocked && taps.tap()) { prompt = true; error = false } },
+                    titleTap = { if (!unlocked && !prompt && taps.tap()) { prompt = true; error = false } },
                 )
                 if (prompt && !unlocked) AlertDialog(
                     onDismissRequest = {},
@@ -117,11 +122,12 @@ class MainActivity : ComponentActivity() {
                             password = ""
                             scope.launch {
                                 val accepted = withContext(Dispatchers.Default) {
-                                    runCatching { AccessVerifier.verify(candidate, BuildConfig.ACCESS_SALT, BuildConfig.ACCESS_DIGEST) }.getOrDefault(false)
+                                    runCatching { AccessVerifier.verify(candidate, BuildConfig.ACCESS_SALT, BuildConfig.ACCESS_DIGEST) }
+                                        .getOrDefault(false)
                                 }
                                 verifying = false
                                 if (accepted) {
-                                    appModel.privateModel.session.unlock()
+                                    session.unlock()
                                     page = DashboardPage.SPECIAL
                                     prompt = false
                                 } else error = true
@@ -157,6 +163,7 @@ private fun Dashboard(
     var clearConfirm by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(unlocked) {
         if (!unlocked) DashboardPage.entries.filter { it.root == DashboardPage.SPECIAL }.forEach { pages.removeState(it.name) }
+        pages.removeState(DashboardPage.DEBUG.name)
     }
     Scaffold(
         topBar = {
@@ -262,6 +269,7 @@ private fun Dashboard(
                     DashboardPage.SPECIAL, DashboardPage.READINESS, DashboardPage.VISIT_PARAMETERS, DashboardPage.VISIT_RECORDS -> {
                         PrivatePanel(model, page, navigate, openAccessibility)
                     }
+                    DashboardPage.DEBUG -> Unit
                 }
             }
         }

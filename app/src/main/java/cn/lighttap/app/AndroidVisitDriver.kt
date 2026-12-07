@@ -83,11 +83,12 @@ class AndroidVisitDriver internal constructor(
     private val bridge: VisitUiAccess, private val vision: VisitChoiceVerifier, private val fence: VisitSubmissionFence,
     private val now: () -> Long,
     private val diagnostics: VisitDiagnostics = VisitDiagnostics.NONE,
+    private val housing: HousingVisit? = null,
     private val prepareUi: suspend () -> Unit = {},
 ) : VisitDriver {
     constructor(service: ClickAccessibilityService, bridge: VisitUiAccess, vision: VisitChoiceVerifier, diagnostics: VisitDiagnostics = VisitDiagnostics.NONE,
                 prepareUi: suspend () -> Unit = {}) : this(
-        bridge, vision, AndroidSubmissionFence(service), { SystemClock.elapsedRealtime() }, diagnostics, prepareUi)
+        bridge, vision, AndroidSubmissionFence(service), { SystemClock.elapsedRealtime() }, diagnostics, prepareUi = prepareUi)
     private val contract = VisitContract(bridge.target)
     private var formIdentity: VisitFormEvidence? = null
     private var lastReturnedRecord: String? = null
@@ -96,21 +97,41 @@ class AndroidVisitDriver internal constructor(
     private var opening = false
     private var openingAt: Long? = null
     private var retryOpening = false
+    private var preparedVisit: Pair<UiTree, UiNode>? = null
     private var preparedSubmission: Pair<UiTree, Long>? = null
     private var preparationMs = 1_250L
     var lastConfirmation: ReturnConfirmation? = null
         private set
     var returnChecks = 0
         private set
-    private val observations = VisitObservation(now, diagnostics, ::sameVisitPage) { bridge.capture() }
+    private val observations = VisitObservation(now, diagnostics, ::samePage) { bridge.capture() }
+    private val listObservations = VisitObservation(capture = ::captureList)
+    private val fenceOwner = if (housing == null) bridge.target else "${bridge.target}:housing"
+    internal val otherTaskPending get() = pendingSubmission && fence.target != fenceOwner
+    private fun samePage(before: UiTree, after: UiTree) =
+        if (housing == null) sameVisitPage(before, after) else sameHousingPage(before, after)
+    private fun visitButton(tree: UiTree) = if (housing == null) contract.visitButton(tree) else housingVisitButton(tree)
+    private fun taskMatchesList(tree: UiTree) = (housing != null) == housingPendingPage(tree)
+    private fun pendingListSelected(tree: UiTree) = taskMatchesList(tree) && contract.pendingListSelected(tree)
+    private fun emptyPendingList(tree: UiTree) = taskMatchesList(tree) && contract.emptyPendingList(tree)
+    private val listReadTimeoutMs = if (housing == null) VisitObservation.READ_TIMEOUT_MS else HOUSING_LIST_READ_TIMEOUT_MS
+    private suspend fun captureList() = bridge.captureVisitList() ?: bridge.capture()
+    private suspend fun readList() = listObservations.read(listReadTimeoutMs)
+    private fun evidence(tree: UiTree) = if (housing == null) contract.formEvidence(tree) else housingFormEvidence(tree)
+    private fun expectedAddress(tree: UiTree) = if (housing == null) VisitContract.ADDRESS else housingAddress(tree)
+    private fun verifyValues(tree: UiTree) = contract.verifyValues(tree, expectedAddress(tree))
     override val recoveryStep: VisitStep? get() = when { pendingSubmission -> VisitStep.WAIT_LIST; retryOpening -> VisitStep.OPEN_FORM; opening -> VisitStep.WAIT_FORM; else -> null }
     override val pendingSubmission: Boolean get() = fence.hash != null
     override val managesSubmissionTiming = true
     override fun submissionWaitMs(intervalMs: Long) = fence.submissionWaitMs(intervalMs)
-    override suspend fun begin() { release(); lastConfirmation = null; returnChecks = 0 }
+    override suspend fun begin() {
+        if (otherTaskPending) throw VisitMismatch("请回到原走访任务确认上次提交结果")
+        release(); lastConfirmation = null; returnChecks = 0
+    }
     private suspend fun stable(initial: UiTree? = null): UiTree = observations.stable(initial)
     override val submissionPreparationLeadMs get() = (preparationMs + 250).coerceIn(500, 8_000)
     override fun invalidatePrepared() {
+        preparedVisit = null
         preparedSubmission = null; bridge.discardSubmit()
     }
     override suspend fun prepareSubmission() {
@@ -120,7 +141,7 @@ class AndroidVisitDriver internal constructor(
         prepareUi()
         val tree = checkedForm()
         requireNewForm()
-        contract.verifyValues(tree)
+        verifyValues(tree)
         val checkedAt = now()
         bridge.prepareSubmit(tree, contract.submit(tree))
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -132,9 +153,9 @@ class AndroidVisitDriver internal constructor(
         if (prepared != null) {
             val fresh = observations.read()
             val age = now() - prepared.second
-            if (age in 0..3_000 && sameVisitPage(prepared.first, fresh)) {
+            if (age in 0..3_000 && samePage(prepared.first, fresh)) {
                 checkForm(fresh)
-                contract.verifyValues(fresh)
+                verifyValues(fresh)
                 if (bridge.submissionPrepared(fresh, contract.submit(fresh))) return fresh
             }
         }
@@ -162,16 +183,23 @@ class AndroidVisitDriver internal constructor(
         return when (step) {
         VisitStep.FIND_LIST -> {
             retryOpening = false
+            preparedVisit = null
             if (pendingSubmission) throw VisitMismatch("仍有未确认提交，禁止开始下一轮")
-            val empty = pendingListEmpty(observations.read())
+            val initial = readList()
+            val empty = pendingListEmpty(initial, ::captureList)
+            if (!empty && initial.visibleList && !contract.loading(initial) && pendingListSelected(initial)) {
+                visitButton(initial)?.let { preparedVisit = initial to it }
+            }
             diagnostics.record(VisitDebugEvent(VisitDebugKind.LIST, step = step, records = if (empty) 0 else null, ok = true))
             formIdentity = null
             scrolls = 0
             VisitEffect(message = if (empty) "已复核，待办暂未显示记录" else "已识别走访记录和走访按钮", emptyList = empty)
         }
         VisitStep.OPEN_FORM -> {
-            val tree = observations.read()
-            val button = contract.visitButton(tree)
+            val prepared = preparedVisit.also { preparedVisit = null }
+            val tree = prepared?.first ?: readList()
+            if (!taskMatchesList(tree)) throw VisitMismatch("请打开当前走访任务的待办页")
+            val button = prepared?.second ?: visitButton(tree)
             val image = if (button == null) bridge.findVisitImage(tree) else null
             if (button == null && image == null) throw VisitMismatch(VISIT_BUTTONS_MISSING)
             formIdentity = null
@@ -188,15 +216,15 @@ class AndroidVisitDriver internal constructor(
         }
         VisitStep.WAIT_FORM -> {
             val form = waitForForm()
-            if (formIdentity == null) formIdentity = contract.formEvidence(form)
-            verifyNormal(form)
+            if (formIdentity == null) formIdentity = evidence(form)
+            verifyForm(form)
             requireNewForm()
             opening = false
             openingAt = null
             retryOpening = false
-            VisitEffect(message = "已核验当前表单、字段和正常状态")
+            VisitEffect(message = if (housing == null) "已核验当前表单、字段和正常状态" else "已核验房屋走访表单")
         }
-        VisitStep.FILL_ADDRESS -> fill("检查地址", VisitContract.ADDRESS)
+        VisitStep.FILL_ADDRESS -> fill("检查地址", ::expectedAddress)
         VisitStep.LOCATE_DESCRIPTION -> {
             val tree = checkedForm()
             val field = contract.field(tree, "走访描述")
@@ -206,24 +234,27 @@ class AndroidVisitDriver internal constructor(
                     scrolls = 0
                     throw VisitMismatch("多次滚动后仍未定位描述框，停止适配")
                 }
-                val scroll = tree.ancestors(field).firstOrNull { it.scrollable && it.enabled && it.visible }
-                    ?: tree.nodes.singleOrNull {
-                        field.bounds.nonEmpty && it.scrollable && it.enabled && it.visible && it.bounds.intersects(field.bounds)
-                    }
-                    ?: throw VisitMismatch("找不到与描述框关联的可滚动控件")
-                bridge.perform(tree, scroll, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                if (housing != null) housing.scrollDescription(tree, field)
+                else {
+                    val scroll = tree.ancestors(field).firstOrNull { it.scrollable && it.enabled && it.visible }
+                        ?: tree.nodes.singleOrNull {
+                            field.bounds.nonEmpty && it.scrollable && it.enabled && it.visible && it.bounds.intersects(field.bounds)
+                        }
+                        ?: throw VisitMismatch("找不到与描述框关联的可滚动控件")
+                    bridge.perform(tree, scroll, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                }
                 scrolls++
                 VisitEffect(repeat = true, message = "仅滚动一次；请核验，下次继续重新定位")
             }
         }
-        VisitStep.FILL_DESCRIPTION -> fill("走访描述", VisitContract.DESCRIPTION)
+        VisitStep.FILL_DESCRIPTION -> fill("走访描述") { VisitContract.DESCRIPTION }
         VisitStep.VERIFY_FORM -> {
-            val tree = checkedForm(); contract.verifyValues(tree); contract.submit(tree)
-            VisitEffect(message = "记录、两字段及正常状态均一致；尚未提交")
+            val tree = checkedForm(); verifyValues(tree); contract.submit(tree)
+            VisitEffect(message = if (housing == null) "记录、两字段及正常状态均一致；尚未提交" else "两字段已核验；尚未提交")
         }
         VisitStep.SUBMIT -> {
             if (submissionWaitMs(MIN_SUBMISSION_INTERVAL_MS) > 0) throw VisitMismatch("距上次提交不足 61 秒，请等待后继续")
-            val tree = submissionTree(); contract.verifyValues(tree)
+            val tree = submissionTree(); verifyValues(tree)
             if (pendingSubmission) throw VisitMismatch("已有未确认提交，禁止再次提交")
             val button = contract.submit(tree)
             requireNewForm()
@@ -234,7 +265,7 @@ class AndroidVisitDriver internal constructor(
             if (submissionWaitMs(MIN_SUBMISSION_INTERVAL_MS) > 0) throw VisitMismatch("距上次提交不足 61 秒，请等待后继续")
             preparedSubmission = null
             // Persist a non-reversible record digest before dispatch. Survives stop/process death.
-            if (!fence.mark(identity, bridge.target)) throw VisitMismatch("无法保存提交保护标记，禁止提交")
+            if (!fence.mark(identity, fenceOwner)) throw VisitMismatch("无法保存提交保护标记，禁止提交")
             lastConfirmation = null; returnChecks = 0; returnedToList = false
             val attemptStart = now()
             var provenUndispatched = false
@@ -245,7 +276,7 @@ class AndroidVisitDriver internal constructor(
                 // its fence and is observed without another submit.
                 if (bridge.lastClickDispatchMs?.let { it >= attemptStart } == true) throw error
                 provenUndispatched = true
-                if (fence.hash != identity || fence.target != bridge.target || fence.pendingClickMs != null || !fence.clear())
+                if (fence.hash != identity || fence.target != fenceOwner || fence.pendingClickMs != null || !fence.clear())
                     throw VisitMismatch("本次提交未派发，但保护标记清除失败；保持暂停")
                 throw error
             }
@@ -308,11 +339,18 @@ class AndroidVisitDriver internal constructor(
     }
     private suspend fun checkedForm(): UiTree {
         val tree = stable()
-        return verifyNormal(tree)
+        return verifyForm(tree)
+    }
+    private suspend fun verifyForm(tree: UiTree): UiTree {
+        if (housing == null) return verifyNormal(tree)
+        checkForm(tree)
+        return tree
     }
     private fun checkFormIdentity(tree: UiTree) {
-        val expected = formIdentity ?: run { contract.formIdentity(tree, null); return }
-        val current = contract.formEvidence(tree)
+        val expected = formIdentity
+        if (expected == null && housing == null) { contract.formIdentity(tree, null); return }
+        val current = evidence(tree)
+        if (expected == null) return
         if (!expected.matches(current)) throw VisitMismatch("运行期间表单记录已变化，已暂停")
         if (expected.addressHash == null && current.addressHash != null) formIdentity = current
     }
@@ -322,18 +360,15 @@ class AndroidVisitDriver internal constructor(
     }
     private fun checkForm(tree: UiTree) {
         checkFormIdentity(tree)
-        contract.form(tree, null, visualFallback = true)
-        contract.allowedFields(tree)
+        if (housing == null) contract.form(tree, null, visualFallback = true)
+        contract.allowedFields(tree, expectedAddress(tree))
     }
-    private fun fullyVisible(tree: UiTree, field: UiNode): Boolean {
-        if (!field.visible || !field.bounds.nonEmpty) return false
-        val box = field.bounds
-        return tree.ancestors(field).drop(1).filter { it.visible && it.bounds.nonEmpty }.all { parent ->
-            box.left >= parent.bounds.left && box.top >= parent.bounds.top && box.right <= parent.bounds.right && box.bottom <= parent.bounds.bottom
-        }
-    }
-    private suspend fun fill(label: String, value: String): VisitEffect {
+    private fun fullyVisible(tree: UiTree, field: UiNode): Boolean =
+        housing?.fullyVisible(tree, field) ?: visitFieldFullyVisible(tree, field)
+
+    private suspend fun fill(label: String, expectedValue: (UiTree) -> String): VisitEffect {
         val tree = checkedForm()
+        val value = expectedValue(tree)
         val field = contract.field(tree, label)
         if (!fullyVisible(tree, field)) throw VisitMismatch("输入框未完整显示，已暂停且未输入")
         val before = contract.value(field)
@@ -355,11 +390,11 @@ class AndroidVisitDriver internal constructor(
         return VisitEffect(message = "本字段填写并回读通过；未执行其他字段操作")
     }
     private suspend fun hasVisitButtons(tree: UiTree): Boolean =
-        contract.visitButton(tree) != null || bridge.findVisitImage(tree) != null
+        taskMatchesList(tree) && (visitButton(tree) != null || bridge.findVisitImage(tree) != null)
 
-    private suspend fun pendingListEmpty(initial: UiTree): Boolean {
+    private suspend fun pendingListEmpty(initial: UiTree, capture: suspend () -> UiTree = bridge::capture): Boolean {
         // A button pair or image can be visible before WebView exposes the tabs.
-        if (!contract.pendingListSelected(initial)) {
+        if (!pendingListSelected(initial)) {
             if (hasVisitButtons(initial)) return false
             throw VisitMismatch(VISIT_BUTTONS_MISSING)
         }
@@ -371,7 +406,7 @@ class AndroidVisitDriver internal constructor(
         while (now() - started < PENDING_LIST_RECHECK_MS) {
             attempts++
             val page = tree
-            if (page != null && contract.emptyPendingList(page)) {
+            if (page != null && emptyPendingList(page)) {
                 val at = now()
                 val since = emptySince?.takeIf { it.first == page.windowId }?.second ?: at
                 emptySince = page.windowId to since
@@ -381,10 +416,10 @@ class AndroidVisitDriver internal constructor(
                     reason = "检测到待办空状态，等待复核"))
             } else {
                 emptySince = null
-                if (page != null && contract.pendingListSelected(page) && !contract.loading(page) && hasVisitButtons(page)) return false
+                if (page != null && pendingListSelected(page) && !contract.loading(page) && hasVisitButtons(page)) return false
             }
             delay(PENDING_LIST_POLL_MS)
-            tree = try { bridge.capture() } catch (_: VisitReadPending) { null }
+            tree = try { capture() } catch (_: VisitReadPending) { null }
         }
         throw VisitMismatch("待办列表仍在刷新或无法确认，请刷新后继续")
     }
@@ -395,8 +430,9 @@ class AndroidVisitDriver internal constructor(
             // The system explicitly rejected the first click.
             opening = false
             retryOpening = true
-            val fresh = observations.read()
+            val fresh = readList()
             if (fresh.packageName != tree.packageName || fresh.windowId != tree.windowId || fresh.has("新增")) throw rejected
+            if (!taskMatchesList(fresh)) throw rejected
             val image = bridge.findVisitImage(fresh) ?: throw rejected
             opening = true
             retryOpening = false
@@ -407,14 +443,14 @@ class AndroidVisitDriver internal constructor(
 
     private suspend fun waitForList(): Long {
         if (fence.hash == null) throw VisitMismatch("缺少提交保护标记")
-        if (fence.target != bridge.target) throw VisitMismatch("未确认提交属于其他目标应用")
+        if (otherTaskPending) throw VisitMismatch("请回到原走访任务确认上次提交结果")
         while (true) {
             val started = now()
             returnChecks++
             val tree = try { bridge.capture() } catch (_: VisitReadPending) { null }
             // The empty placeholder can establish that navigation returned to pending.
             // FIND_LIST independently checks whether the rows have finished publishing.
-            val ready = tree != null && !contract.loading(tree) && (contract.emptyPendingList(tree) || hasVisitButtons(tree))
+            val ready = tree != null && !contract.loading(tree) && (emptyPendingList(tree) || hasVisitButtons(tree))
             diagnostics.record(VisitDebugEvent(VisitDebugKind.RETURN_CHECK, step = VisitStep.WAIT_LIST, attempt = returnChecks,
                 pending = true, durationMs = now() - started, normal = ready, ok = ready,
                 reason = if (ready) null else VISIT_BUTTONS_MISSING))
@@ -426,7 +462,7 @@ class AndroidVisitDriver internal constructor(
     private suspend fun waitForForm(): UiTree {
         val waitStarted = openingAt ?: now().also { openingAt = it }
         while (true) {
-            val tree = observations.read()
+            val tree = observations.read(listReadTimeoutMs)
             val form = tree.has("新增")
             val loading = contract.loading(tree)
             diagnostics.record(VisitDebugEvent(VisitDebugKind.NAVIGATION_CHECK, step = VisitStep.WAIT_FORM,
@@ -444,19 +480,28 @@ class AndroidVisitDriver internal constructor(
     }
 
     private fun formPublished(tree: UiTree): Boolean = try {
-        tree.has("新增") && tree.has("走访记录") && !contract.loading(tree) &&
-            tree.has("正常") && tree.has("异常")
+        if (housing != null) housingFormPublished(tree)
+        else tree.has("新增") && tree.has("走访记录") && !contract.loading(tree) && tree.has("正常") && tree.has("异常")
     } catch (_: VisitMismatch) { false }
     suspend fun probe(): String {
         prepareUi()
-        val tree = observations.read()
-        if (tree.has("新增")) { verifyNormal(stable(tree)); return "表单控件可读；未填写、未提交" }
+        val tree = observations.read(listReadTimeoutMs)
+        if (tree.has("新增")) { verifyForm(stable(tree)); return "表单控件可读；未填写、未提交" }
         if (pendingListEmpty(tree)) return "待办为空；未点击"
         return "走访记录和走访按钮可读；未点击"
     }
     override fun release() { invalidatePrepared(); formIdentity = null; lastReturnedRecord = null; returnedToList = false; scrolls = 0; opening = false; openingAt = null; retryOpening = false }
     override suspend fun clearRuntime(): Boolean {
+        if (otherTaskPending) return false
         release(); lastConfirmation = null; returnChecks = 0
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { fence.clear() }
+    }
+}
+
+internal fun visitFieldFullyVisible(tree: UiTree, field: UiNode): Boolean {
+    if (!field.visible || !field.bounds.nonEmpty) return false
+    val box = field.bounds
+    return tree.ancestors(field).drop(1).filter { it.visible && it.bounds.nonEmpty }.all { parent ->
+        box.left >= parent.bounds.left && box.top >= parent.bounds.top && box.right <= parent.bounds.right && box.bottom <= parent.bounds.bottom
     }
 }

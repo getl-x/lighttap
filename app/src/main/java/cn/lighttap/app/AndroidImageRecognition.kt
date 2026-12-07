@@ -73,7 +73,7 @@ internal class AndroidImageRecognition(private val service: AccessibilityService
         }
     }
 
-    suspend fun read(tree: UiTree, button: UiNode, navigation: Boolean): ImageClickEvidence = mutex.withLock {
+    suspend fun read(tree: UiTree, button: UiNode, navigation: Boolean, housing: Boolean = false): ImageClickEvidence = mutex.withLock {
         val ocr = ensureEngine()
         currentCoroutineContext().ensureActive()
         val (bitmap, capturedAt) = screenshot()
@@ -84,7 +84,9 @@ internal class AndroidImageRecognition(private val service: AccessibilityService
             val box = ImageClickLocator.locate(lines, if (navigation) "走访" else "提交", button.bounds, bitmap.width, bitmap.height)
             bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
             val listClear = if (navigation) clearList(tree, pixels, bitmap.width, bitmap.height) else false
-            val normal = if (!navigation) {
+            val normal = if (!navigation && housing) {
+                housingFormPublished(tree) && clearSurface(pixels, bitmap.width, bitmap.height, (bitmap.height * .26).toInt())
+            } else if (!navigation) {
                 val contract = VisitContract(tree.packageName)
                 // Preserve the existing state contract: an explicit selected
                 // normal node is authoritative; pixels are required only when
@@ -110,8 +112,11 @@ internal class AndroidImageRecognition(private val service: AccessibilityService
 
     private fun clearList(tree: UiTree, pixels: IntArray, width: Int, height: Int): Boolean {
         val tab = tree.exact("待办", true).singleOrNull() ?: return false
+        return clearSurface(pixels, width, height, maxOf(tab.bounds.bottom + 8, (height * .26).toInt()))
+    }
+    private fun clearSurface(pixels: IntArray, width: Int, height: Int, top: Int): Boolean {
         val left = (width * .04).toInt(); val right = (width * .96).toInt()
-        val top = maxOf(tab.bounds.bottom + 8, (height * .26).toInt()); val bottom = (height * .90).toInt()
+        val bottom = (height * .90).toInt()
         if (left >= right || top >= bottom) return false
         val sample = IntArray(72 * 96)
         try {
@@ -166,17 +171,18 @@ internal class AndroidImageRecognition(private val service: AccessibilityService
 internal class AndroidImageVisitUiAccess(
     private val service: AccessibilityService, private val native: VisitUiAccess,
     private val surface: VisitSurfaceGuard, private val diagnostics: VisitDiagnostics,
+    private val housing: Boolean = false,
+    private val ocr: AndroidImageRecognition = AndroidImageRecognition(service),
 ) : VisitUiAccess {
     override val target get() = native.target
     override var lastClickDispatchMs: Long? = null
         private set
-    private val ocr = AndroidImageRecognition(service)
     private var prepared: PreparedImageClick? = null
-    private val clickGuard = ImageClickGuard(target)
+    private val clickGuard = ImageClickGuard(target, housing)
     private val flow = ImageClickFlow(native, { tree, node, navigation ->
         val start = SystemClock.elapsedRealtime()
         try {
-            ocr.read(tree, node, navigation).also { evidence -> diagnostics.record(VisitDebugEvent(VisitDebugKind.IMAGE_CHECK,
+            ocr.read(tree, node, navigation, housing).also { evidence -> diagnostics.record(VisitDebugEvent(VisitDebugKind.IMAGE_CHECK,
                 durationMs = SystemClock.elapsedRealtime() - start, navigation = navigation, normal = evidence.normal,
                 visual = if (navigation) { if (evidence.clearList) ReturnVisual.CLEAR else ReturnVisual.UNKNOWN } else null, ok = true)) }
         } catch (error: VisitMismatch) {
@@ -184,8 +190,9 @@ internal class AndroidImageVisitUiAccess(
                 navigation = navigation, ok = false, reason = error.reason))
             throw error
         }
-    }, { tree, box -> tap(tree, box) }, { SystemClock.elapsedRealtime() })
+    }, { tree, box -> tap(tree, box) }, { SystemClock.elapsedRealtime() }, clickGuard)
     override suspend fun capture() = native.capture()
+    override suspend fun captureVisitList() = native.captureVisitList()
     override fun discardSubmit() { prepared = null }
     override fun submissionPrepared(tree: UiTree, node: UiNode): Boolean {
         val plan = prepared ?: return false
@@ -222,7 +229,7 @@ internal class AndroidImageVisitUiAccess(
         surface.clear(listOf(node.bounds)) { native.openVisit(tree, node) }
 
     override suspend fun findVisitImage(tree: UiTree): VisitImageTarget? {
-        if (Build.VERSION.SDK_INT < 30 || tree.has("新增")) return null
+        if (Build.VERSION.SDK_INT < 30 || tree.has("新增") || (housing && !housingPendingPage(tree))) return null
         val screen = tree.node("r").bounds
         val started = SystemClock.elapsedRealtime()
         val button = surface.clear(listOf(screen)) { ocr.findVisitButtons() }
@@ -243,13 +250,15 @@ internal class AndroidImageVisitUiAccess(
         val tree = native.capture()
         val contract = VisitContract(target)
         if (!tree.has("新增")) {
-            if (contract.visitButton(tree) == null && !contract.emptyPendingList(tree) && findVisitImage(tree) == null)
+            if (housing && !housingPendingPage(tree)) throw VisitMismatch("请打开房屋走访待办页")
+            val button = if (housing) housingVisitButton(tree) else contract.visitButton(tree)
+            if (button == null && !contract.emptyPendingList(tree) && findVisitImage(tree) == null)
                 throw VisitMismatch(VISIT_BUTTONS_MISSING)
             return
         }
         val node = contract.submit(tree)
         val screen = tree.nodes.firstOrNull()?.bounds ?: throw VisitMismatch("无法读取当前界面")
-        surface.clear(listOf(screen)) { ocr.read(tree, node, false) }
+        surface.clear(listOf(screen)) { ocr.read(tree, node, false, housing) }
     }
     private suspend fun tap(tree: UiTree, box: UiBox) {
         if (service.getSystemService(KeyguardManager::class.java).isKeyguardLocked ||

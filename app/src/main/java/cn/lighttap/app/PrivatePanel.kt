@@ -35,18 +35,25 @@ import java.util.Locale
 internal fun PrivatePanel(model: AppModel, page: DashboardPage, navigate: (DashboardPage) -> Unit, openAccessibility: () -> Unit) {
     val local = model.privateModel
     val settings by local.settings.collectAsStateWithLifecycle()
-    val state by local.state.collectAsStateWithLifecycle()
+    val housing by local.housingSelected.collectAsStateWithLifecycle()
+    val populationState by local.state.collectAsStateWithLifecycle()
+    val housingState by local.housingState.collectAsStateWithLifecycle()
+    val state = if (housing) housingState else populationState
+    val otherActive = if (housing) populationState.active else housingState.active
+    val anyActive = state.active || otherActive
+    val taskTitle = if (housing) "房屋走访任务" else "人口走访任务"
     val service by model.service.collectAsStateWithLifecycle()
     val screen by model.screen.collectAsStateWithLifecycle()
-    val verified by local.verified.collectAsStateWithLifecycle()
-    val probe by local.probeResult.collectAsStateWithLifecycle()
+    val populationProbe by local.probeResult.collectAsStateWithLifecycle()
+    val housingProbe by local.housingProbeResult.collectAsStateWithLifecycle()
+    val probe = if (housing) housingProbe else populationProbe
     val storageError by local.storageError.collectAsStateWithLifecycle()
     val saving by local.saving.collectAsStateWithLifecycle()
     val cacheBusy by local.runtimeCacheBusy.collectAsStateWithLifecycle()
     val controller = local.controller
     val context = LocalContext.current
     val supported = Build.VERSION.SDK_INT >= 30
-    val probing = probe == "正在只读检查，未执行操作"
+    val probing = populationProbe == "正在只读检查，未执行操作" || housingProbe == "正在只读检查，未执行操作"
     val owner = LocalLifecycleOwner.current
     var revision by remember { mutableIntStateOf(0) }
     DisposableEffect(owner) {
@@ -69,97 +76,87 @@ internal fun PrivatePanel(model: AppModel, page: DashboardPage, navigate: (Dashb
     val allReady = checks.all { it.second }
     when (page) {
         DashboardPage.SPECIAL -> {
-            var housing by rememberSaveable { mutableStateOf(false) }
             PageHeading("专用任务", "走访填报 · 蒙政通")
-            VisitSwitch(housing) { housing = it }
-            if (housing) {
-                ToolCard("房屋走访任务") {
-                    DashboardIcon(DashboardGlyph.HOUSE, MaterialTheme.colorScheme.primary, Modifier.size(29.dp))
-                    Text("功能待添加", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            } else {
-                val canArm = allReady && !state.active && !probing && !saving && !cacheBusy && settings.error() == null && storageError == null
-                val status = when {
-                    state.active -> state.message
-                    cacheBusy -> "正在清理运行缓存…"
-                    probing -> "正在只读检查"
-                    saving -> "正在保存设置…"
-                    storageError != null -> "设置保存失败"
-                    !allReady -> "请完成开始前检查"
-                    settings.error() != null -> "请检查运行参数"
-                    else -> "请选择运行方式"
-                }
-                RunCard {
-                    val colors = MaterialTheme.colorScheme
-                    RunCardStatus(if (state.active || state.rounds > 0) "运行状态 · ${state.rounds} 轮成功" else "运行状态")
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(status, style = if (state.active) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                        val recognition = if (settings.recognition == VisitRecognition.IMAGE) "图像识别" else "控件识别"
-                        val mode = if (settings.mode == VisitRunMode.COUNT) "目标 ${settings.countText} 轮" else settings.mode.label
-                        Text("$recognition · $mode · 间隔 ${settings.waitText} 秒", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            VisitSwitch(housing) { local.housingSelected.value = it }
+            val canArm = allReady && !anyActive && !probing && !saving && !cacheBusy && settings.error() == null && storageError == null
+            val status = when {
+                state.active -> state.message
+                otherActive -> "另一项走访任务正在运行"
+                cacheBusy -> "正在清理运行缓存…"
+                probing -> "正在只读检查"
+                saving -> "正在保存设置…"
+                storageError != null -> "设置保存失败"
+                !allReady -> "请完成开始前检查"
+                settings.error() != null -> "请检查运行参数"
+                else -> state.message.takeIf { state.rounds > 0 } ?: "可开始逐步运行"
+            }
+            RunCard {
+                val colors = MaterialTheme.colorScheme
+                RunCardStatus(if (state.active || state.rounds > 0) "运行状态 · ${state.rounds} 轮成功" else "运行状态")
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(status, style = if (state.active) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    val recognition = if (settings.recognition == VisitRecognition.IMAGE) "图像识别" else "控件识别"
+                    val mode = when {
+                        state.active && state.execution == VisitExecution.STEP_TEST -> VisitRunMode.ONCE.label
+                        settings.mode == VisitRunMode.COUNT -> "目标 ${settings.countText} 轮"
+                        else -> settings.mode.label
                     }
-                    storageError?.let { Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall) }
-                    if (state.active) {
-                        if (state.pendingSubmission) Text("正在等待返回待办页，期间不会再次提交。", color = colors.tertiary)
-                        if (state.step == VisitStep.SUBMIT && state.remainingWaitMs > 0) {
-                            Text("提交间隔剩余 ${countdown(state.remainingWaitMs)}", style = MaterialTheme.typography.titleMedium)
-                        }
-                        Text("下一步：${state.step.title}", color = colors.onSurfaceVariant)
-                        Text("返回目标应用，通过控制条继续或暂停。", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                        OutlinedButton(
-                            onClick = { controller?.stop() }, modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.error),
-                        ) { Text("停止任务") }
+                    Text("$recognition · $mode · 间隔 ${settings.waitText} 秒", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                }
+                storageError?.let { Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall) }
+                if (state.active) {
+                    if (state.pendingSubmission) Text("正在等待返回待办页，期间不会再次提交。", color = colors.tertiary)
+                    if (state.step == VisitStep.SUBMIT && state.remainingWaitMs > 0) {
+                        Text("提交间隔剩余 ${countdown(state.remainingWaitMs)}", style = MaterialTheme.typography.titleMedium)
                     }
+                    Text("下一步：${state.step.title}", color = colors.onSurfaceVariant)
+                    Text("返回目标应用，通过控制条继续或暂停。", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(
+                        onClick = { controller?.stop() }, modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.error),
+                    ) { Text("停止任务") }
                 }
-                if (!state.active) {
-                    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                        VisitModeCard(
-                            glyph = DashboardGlyph.LIST, title = "逐步测试",
-                            description = "每一步停下来确认，提交前由你放行。",
-                            action = "进入逐步测试", enabled = canArm, emphasized = !verified,
-                        ) { controller?.arm(VisitExecution.STEP_TEST) }
-                        VisitModeCard(
-                            glyph = DashboardGlyph.TIMER,
-                            title = if (settings.recognition == VisitRecognition.IMAGE) "正式运行 · 图像备用" else "正式运行",
-                            description = if (verified) "按运行设置执行，控制条显示进度和提交倒计时。"
-                                else "完成并确认当前识别方式的逐步测试后可用。",
-                            action = "进入正式运行", enabled = canArm && verified, emphasized = verified,
-                        ) { controller?.arm(VisitExecution.FORMAL) }
-                        Text("选择方式后，回到待办列表，用悬浮控制条开始。", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall)
-                    }
+            }
+            if (!state.active) {
+                Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    VisitModeCard(
+                        glyph = if (housing) DashboardGlyph.HOUSE else DashboardGlyph.LIST, title = "逐步运行",
+                        description = "每一步完成后暂停，提交前需手动继续。",
+                        action = "进入逐步运行", enabled = canArm, emphasized = true,
+                    ) { controller?.arm(VisitExecution.STEP_TEST, housing) }
+                    VisitModeCard(
+                        glyph = if (housing) DashboardGlyph.HOUSE else DashboardGlyph.TIMER,
+                        title = if (settings.recognition == VisitRecognition.IMAGE) "正式运行 · 图像备用" else "正式运行",
+                        description = "按运行设置执行，控制条显示进度和提交倒计时。",
+                        action = "进入正式运行", enabled = canArm, emphasized = false,
+                    ) { controller?.arm(VisitExecution.FORMAL, housing) }
+                    Text("回到对应的待办列表，用悬浮控制条开始。", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall)
                 }
-                ToolCard("准备与管理", compact = true) {
-                    DashboardLink(DashboardGlyph.CHECK, "开始前检查",
-                        if (allReady) "4 项环境检查就绪" else "${checks.count { it.second }}/${checks.size} 项已就绪") { navigate(DashboardPage.READINESS) }
-                    HorizontalDivider()
-                    DashboardLink(DashboardGlyph.SETTINGS, "运行参数", "识别方式、轮数与提交间隔") { navigate(DashboardPage.VISIT_PARAMETERS) }
-                    HorizontalDivider()
-                    DashboardLink(DashboardGlyph.HISTORY, "记录与诊断", "运行记录、只读检查与缓存") { navigate(DashboardPage.VISIT_RECORDS) }
-                }
+            }
+            ToolCard("准备与管理", compact = true) {
+                DashboardLink(DashboardGlyph.CHECK, "开始前检查",
+                    if (allReady) "4 项环境检查就绪" else "${checks.count { it.second }}/${checks.size} 项已就绪") { navigate(DashboardPage.READINESS) }
+                HorizontalDivider()
+                DashboardLink(DashboardGlyph.SETTINGS, "运行参数", "识别方式、轮数与提交间隔") { navigate(DashboardPage.VISIT_PARAMETERS) }
+                HorizontalDivider()
+                DashboardLink(DashboardGlyph.HISTORY, "记录与诊断", "运行记录、只读检查与缓存") { navigate(DashboardPage.VISIT_RECORDS) }
             }
         }
         DashboardPage.READINESS -> {
-            PageHeading("开始前检查", "人口走访任务")
+            PageHeading("开始前检查", taskTitle)
             ToolCard("环境检查") {
                 checks.forEach { (label, ready) -> ReadinessRow(label, ready) }
-                HorizontalDivider()
-                ReadinessRow("当前识别方式的逐步测试", verified)
                 if (service == null) OutlinedButton(onClick = openAccessibility) { Text("开启点击服务") }
-            }
-            ToolCard("逐步测试") {
-                Text("在专用任务页选择逐步测试，再切换到蒙政通待办列表。悬浮控制条会标出每一步，提交前需要人工确认。", style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = { navigate(DashboardPage.SPECIAL) }) { Text("返回专用任务") }
             }
         }
         DashboardPage.VISIT_PARAMETERS -> {
-            PageHeading("运行参数", "人口走访任务")
-            VisitParameters(local, settings, editable = !state.active, recognitionEditable = !state.active && !probing && !saving)
+            PageHeading("运行参数", taskTitle)
+            VisitParameters(local, settings, housing, editable = !anyActive, recognitionEditable = !anyActive && !probing && !saving)
         }
         DashboardPage.VISIT_RECORDS -> {
-            PageHeading("记录与诊断", "人口走访任务")
-            VisitRecords(model, state, probe, service != null, cacheBusy)
+            PageHeading("记录与诊断", taskTitle)
+            VisitRecords(model, state, probe, housing, service != null && !otherActive, cacheBusy)
         }
         else -> Unit
     }
@@ -228,7 +225,7 @@ private val VisitRunMode.label: String get() = when (this) {
 }
 
 @Composable
-private fun VisitParameters(local: PrivateModel, settings: VisitSettings, editable: Boolean, recognitionEditable: Boolean) {
+private fun VisitParameters(local: PrivateModel, settings: VisitSettings, housing: Boolean, editable: Boolean, recognitionEditable: Boolean) {
     var details by rememberSaveable { mutableStateOf(false) }
     ToolCard("识别方式") {
         Column(Modifier.selectableGroup()) {
@@ -238,7 +235,7 @@ private fun VisitParameters(local: PrivateModel, settings: VisitSettings, editab
                 }
             }
         }
-        Text("两个方式分别完成逐步测试。图像识别在本机处理截图。", style = MaterialTheme.typography.bodySmall)
+        Text("图像识别在本机处理截图。", style = MaterialTheme.typography.bodySmall)
     }
     ToolCard("轮数与提交间隔") {
         Column(Modifier.selectableGroup()) {
@@ -262,15 +259,17 @@ private fun VisitParameters(local: PrivateModel, settings: VisitSettings, editab
         if (details) {
             Text("提交后，从首次识别到待办页按钮或空列表提示开始计时。等待返回期间禁止再次提交，暂停期间计时继续。", style = MaterialTheme.typography.bodySmall)
             Text("待办为空时会先复核。指定轮数未完成时保留进度，可刷新待办后继续。", style = MaterialTheme.typography.bodySmall)
-            Text("检查地址填写松州园小区，走访描述填写无异常。已有其他内容或状态异常时停止。", style = MaterialTheme.typography.bodySmall)
+            Text(if (housing) "检查地址使用住所地址，为空时填写松州园小区。走访描述填写无异常。已有不同内容时暂停。"
+                else "检查地址填写松州园小区，走访描述填写无异常。已有其他内容或状态异常时停止。",
+                style = MaterialTheme.typography.bodySmall)
         }
     }
 }
 
 @Composable
-private fun VisitRecords(model: AppModel, state: VisitState, probe: String, serviceReady: Boolean, cacheBusy: Boolean) {
+private fun VisitRecords(model: AppModel, state: VisitState, probe: String, housing: Boolean, serviceReady: Boolean, cacheBusy: Boolean) {
     val local = model.privateModel
-    val history by local.history.collectAsStateWithLifecycle()
+    val history by (if (housing) local.housingHistory else local.history).collectAsStateWithLifecycle()
     var showHistory by rememberSaveable { mutableStateOf(false) }
     var clear by rememberSaveable { mutableStateOf(false) }
     ToolCard("本次运行记录") {
@@ -298,7 +297,7 @@ private fun VisitRecords(model: AppModel, state: VisitState, probe: String, serv
         onDismissRequest = { clear = false }, title = { Text("清理运行缓存？") },
         text = { Text("清理会停止任务，并清除运行步骤、计数、待处理状态及识图缓存。请回到待办列表重新开始。") },
         confirmButton = {
-            TextButton(enabled = serviceReady && !cacheBusy, onClick = { local.controller?.clearRuntimeCache(); clear = false }) { Text("确认清理") }
+            TextButton(enabled = serviceReady && !cacheBusy, onClick = { local.controller?.clearRuntimeCache(housing); clear = false }) { Text("确认清理") }
         },
         dismissButton = { TextButton(onClick = { clear = false }) { Text("取消") } },
     )

@@ -83,7 +83,9 @@ class PrivateOverlay(private val service: ClickAccessibilityService, private val
             } else buildString {
                 append("上一步 · ").append(state.lastStep)
                 if (state.result.isNotBlank()) append("\n结果 · ").append(state.result)
-                append("\n预期 · ").append(state.step.expected)
+                val expected = if (controller.housingArmed && state.step == VisitStep.VERIFY_FORM) "检查地址和走访描述已核验"
+                    else state.step.expected
+                append("\n预期 · ").append(expected)
             }
         }
         ui.action.text = when {
@@ -125,7 +127,9 @@ class PrivateOverlay(private val service: ClickAccessibilityService, private val
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(4), dp(5), dp(4), dp(8))
         }
-        handle.addView(text(if (mode == VisitExecution.FORMAL) "正式运行" else "逐步测试", 14, bold = true),
+        val modeTitle = if (mode == VisitExecution.FORMAL) "正式运行" else "逐步运行"
+        val title = if (controller.housingArmed) "房屋走访 · $modeTitle" else modeTitle
+        handle.addView(text(title, 14, bold = true),
             LinearLayout.LayoutParams(0, -2, 1f))
         val rounds = text("", 11, LightTapColors.OVERLAY_ACCENT, bold = true).apply {
             background = rounded(0xFF303F5A.toInt(), 7)

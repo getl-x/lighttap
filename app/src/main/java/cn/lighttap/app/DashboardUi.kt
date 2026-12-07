@@ -37,10 +37,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 internal enum class DashboardPage {
-    HOME, PLANS, SPECIAL, SETTINGS, ACTIONS, RULES, READINESS, VISIT_PARAMETERS, VISIT_RECORDS;
+    HOME, PLANS, SPECIAL, SETTINGS, ACTIONS, RULES, READINESS, VISIT_PARAMETERS, VISIT_RECORDS,
+    DEBUG; // A saved Activity from the previous build can still contain this enum value.
 
     val root: DashboardPage get() = when (this) {
-        ACTIONS, RULES -> HOME
+        ACTIONS, RULES, DEBUG -> HOME
         READINESS, VISIT_PARAMETERS, VISIT_RECORDS -> SPECIAL
         else -> this
     }

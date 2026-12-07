@@ -14,10 +14,12 @@ class DiagnosedVisitUiAccess(
     override suspend fun prepareSubmit(tree: UiTree, node: UiNode) = delegate.prepareSubmit(tree, node)
     override fun submissionPrepared(tree: UiTree, node: UiNode) = delegate.submissionPrepared(tree, node)
     override fun discardSubmit() = delegate.discardSubmit()
-    override suspend fun capture(): UiTree {
+    override suspend fun capture(): UiTree = checkNotNull(capture(delegate::capture))
+    override suspend fun captureVisitList(): UiTree? = capture(delegate::captureVisitList)
+    private suspend fun capture(read: suspend () -> UiTree?): UiTree? {
         val start = now()
         try {
-            val tree = delegate.capture()
+            val tree = read() ?: return null
             val tabs = tree.exact("待办", true)
             diagnostics.record(VisitDebugEvent(VisitDebugKind.CAPTURE, durationMs = now() - start,
                 nodes = tree.nodes.size, window = tree.windowId, targetMatches = tree.packageName == target,

@@ -96,7 +96,9 @@ class ClickAccessibilityService : AccessibilityService() {
     }
     fun hideOverlay() { engine.stop(); model.overlayVisible.value = false; overlay.clear() }
     fun toggleRun() {
-        if (model.privateModel.state.value.active) { notice("请先停止其他任务"); return }
+        if (model.privateModel.visitActive) {
+            notice("请先停止其他任务"); return
+        }
         if (engine.state.value.status == RunStatus.RUNNING) { engine.pause(); return }
         if (model.settingsVisible.value) { notice("请先切换到目标应用或点击测试页，再通过控制条开始"); return }
         showOverlay()
@@ -139,7 +141,7 @@ class ClickAccessibilityService : AccessibilityService() {
         if (event.keyCode !in listOf(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN)) return super.onKeyEvent(event)
         if (event.action == KeyEvent.ACTION_UP) return if (capturedVolumeKeys.remove(event.keyCode)) true else super.onKeyEvent(event)
         if (event.keyCode in capturedVolumeKeys) return true
-        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0 || !connected || !model.config.value.volumeKeys || !model.overlayVisible.value || model.privateModel.state.value.active) return super.onKeyEvent(event)
+        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0 || !connected || !model.config.value.volumeKeys || !model.overlayVisible.value || model.privateModel.visitActive) return super.onKeyEvent(event)
         capturedVolumeKeys += event.keyCode
         if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) stopRun() else toggleRun()
         return true

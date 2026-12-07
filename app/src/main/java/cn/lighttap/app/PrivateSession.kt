@@ -15,15 +15,20 @@ class PrivateSession {
         taskId = id
     }
     fun unlock() { unlocked.value = true }
-    fun lock() { unlocked.value = false; taskId = null }
+    fun lock() {
+        unlocked.value = false
+        taskId = null
+    }
 }
 object AccessVerifier {
     fun verify(candidate: CharArray, salt64: String, digest64: String): Boolean {
-        val spec = PBEKeySpec(candidate, Base64.getDecoder().decode(salt64), 120_000, 256)
         return try {
-            val result = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
-            MessageDigest.isEqual(result, Base64.getDecoder().decode(digest64))
-        } finally { spec.clearPassword(); candidate.fill('\u0000') }
+            val spec = PBEKeySpec(candidate, Base64.getDecoder().decode(salt64), 120_000, 256)
+            try {
+                val result = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+                MessageDigest.isEqual(result, Base64.getDecoder().decode(digest64))
+            } finally { spec.clearPassword() }
+        } finally { candidate.fill('\u0000') }
     }
 }
 class EntryTapCounter(private val now: () -> Long) {

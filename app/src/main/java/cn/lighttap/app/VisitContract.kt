@@ -46,7 +46,7 @@ private val controlBoundaries = setOf("待办", "已完成", "正常", "异常",
 private val staticFieldLabels = setOf("姓名", "身份证", "居住地址", "检查地址", "走访描述")
 private val recordProgress = Regex("[0-9]+/[0-9]+")
 private fun undecoratedLabel(text: String) = canonicalLabel(text).trim('*', '＊').removeSuffix("：").removeSuffix(":").trim('*', '＊')
-data class UiTree(val packageName: String, val windowId: Int, val nodes: List<UiNode>) {
+data class UiTree(val packageName: String, val windowId: Int, val nodes: List<UiNode>, internal val visibleList: Boolean = false) {
     private val byPath by lazy { nodes.associateBy { it.path } }
     private val subtrees = mutableMapOf<String, List<UiNode>>()
     private val labels = mutableMapOf<Pair<String, Boolean>, List<UiNode>>()
@@ -121,12 +121,12 @@ class VisitContract(val target: String) {
         if (tree.nodes.isEmpty()) throw VisitMismatch("无法读取当前界面")
     }
     fun loading(tree: UiTree): Boolean = tree.nodes.any { it.visible && (it.className.endsWith("ProgressBar") || it.readableText.trim() in setOf("加载中", "加载中...", "加载中…", "正在加载")) }
-    fun visitButton(tree: UiTree): UiNode? {
+    fun visitButton(tree: UiTree, visibleBelow: Int = Int.MIN_VALUE): UiNode? {
         target(tree)
-        val history = tree.exact("走访记录", true).filter { it.enabled }
+        val history = tree.exact("走访记录", true).filter { it.enabled && it.bounds.top >= visibleBelow }
         val visits = tree.exact("走访", true).filter { it.enabled }.mapNotNull {
             try { clickable(tree, it, "走访") } catch (_: VisitMismatch) { null }
-        }.distinct()
+        }.filter { it.bounds.top >= visibleBelow }.distinct()
         return topVisitPair(history, visits, UiNode::bounds)?.second
     }
     internal fun pendingListSelected(tree: UiTree): Boolean {
@@ -338,13 +338,13 @@ class VisitContract(val target: String) {
     }
     fun choiceButton(tree: UiTree, label: String): UiNode = clickable(tree, tree.exact(label).singleOrNull() ?: throw VisitMismatch("状态控件缺失或不唯一"), label)
     fun normal(tree: UiTree) { if (normalState(tree) != ChoiceResult.NORMAL) throw VisitMismatch("户籍状态异常或无法确认选中正常") }
-    fun allowedFields(tree: UiTree) {
+    fun allowedFields(tree: UiTree, expectedAddress: String = ADDRESS) {
         val address = fieldValue(tree, "检查地址")
         val description = fieldValue(tree, "走访描述")
-        if (address.isNotEmpty() && address != ADDRESS || description.isNotEmpty() && description != DESCRIPTION) throw VisitMismatch("已有字段内容冲突，已暂停且未覆盖")
+        if (address.isNotEmpty() && address != expectedAddress || description.isNotEmpty() && description != DESCRIPTION) throw VisitMismatch("已有字段内容冲突，已暂停且未覆盖")
     }
-    fun verifyValues(tree: UiTree) {
-        if (fieldValue(tree, "检查地址") != ADDRESS || fieldValue(tree, "走访描述") != DESCRIPTION) throw VisitMismatch("两字段回读校验不一致，禁止提交")
+    fun verifyValues(tree: UiTree, expectedAddress: String = ADDRESS) {
+        if (fieldValue(tree, "检查地址") != expectedAddress || fieldValue(tree, "走访描述") != DESCRIPTION) throw VisitMismatch("两字段回读校验不一致，禁止提交")
     }
     fun clickable(tree: UiTree, text: UiNode, expected: String): UiNode {
         if (!text.visible) throw VisitMismatch("按钮不可见")

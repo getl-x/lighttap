@@ -1,0 +1,133 @@
+package cn.lighttap.app
+
+import android.view.accessibility.AccessibilityNodeInfo
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HousingVisitTest {
+    private val address = "示例小区3栋2单元601号"
+
+    @Test fun readsOnlyTheResidenceRow() {
+        assertEquals("", housingResidence(form("住所地址")))
+        assertEquals(address, housingResidence(form("住所地址", address)))
+        assertEquals(address, housingResidence(form("住 所 地 址： $address")))
+    }
+
+    @Test fun aMissingOrAmbiguousAddressRowIsNotBlank() {
+        assertThrows(VisitMismatch::class.java) { housingResidence(form()) }
+        assertThrows(VisitMismatch::class.java) { housingResidence(form("住所地址", address, "另一地址")) }
+    }
+
+    @Test fun ignoresVisitButtonsCoveredByTheSearchBar() {
+        val title = UiNode("r/0", text = "赤峰市房屋信息巡查走访任务")
+        val records = listOf(
+            UiNode("r/1", text = "待办", selected = true, bounds = UiBox(0, 50, 100, 100)),
+            UiNode("r/2", editable = true, bounds = UiBox(0, 100, 100, 150)),
+            UiNode("r/3", text = "走访记录", bounds = UiBox(100, 110, 200, 140)),
+            UiNode("r/4", text = "走访", clickable = true, bounds = UiBox(210, 110, 310, 140)),
+            UiNode("r/5", text = "走访记录", bounds = UiBox(100, 220, 200, 250)),
+            UiNode("r/6", text = "走访", clickable = true, bounds = UiBox(210, 220, 310, 250)),
+        )
+        val tree = UiTree(PrivateModel.TARGET, 1, listOf(title) + records)
+        assertEquals("r/6", housingVisitButton(tree)?.path)
+        assertNull(housingVisitButton(tree.copy(nodes = records)))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun formalHousingUsesConfiguredRoundsAndWaitsBetweenSubmissions() = runTest {
+        val now = { testScheduler.currentTime }
+        val submissions = mutableListOf<Pair<Long, String>>()
+        var onForm = false
+        var checkAddress = ""
+        var description = ""
+        var listReads = 0
+        val ui = object : VisitUiAccess {
+            override val target = PrivateModel.TARGET
+            override val lastClickDispatchMs get() = submissions.lastOrNull()?.first
+            override suspend fun captureVisitList(): UiTree {
+                listReads++
+                return capture().copy(visibleList = true)
+            }
+            override suspend fun capture(): UiTree = if (onForm) {
+                val header = form("住所地址", if (submissions.isEmpty()) "" else address).nodes
+                UiTree(target, 1, header + listOf(
+                    UiNode("r/title", text = "新增"), UiNode("r/history", text = "走访记录"),
+                    UiNode("r/address"), UiNode("r/address/0", text = "检查地址"),
+                    UiNode("r/address/1", text = checkAddress, editable = true),
+                    UiNode("r/description"), UiNode("r/description/0", text = "走访描述"),
+                    UiNode("r/description/1", text = description, editable = true),
+                    UiNode("r/submit", text = "提交", clickable = true, bounds = UiBox(0, 500, 200, 550)),
+                ))
+            } else {
+                UiTree(target, 1, listOf(
+                    UiNode("r/0", text = "赤峰市房屋信息巡查走访任务"),
+                    UiNode("r/1", text = "待办", selected = true),
+                    UiNode("r/2", text = "走访记录", bounds = UiBox(0, 100, 100, 150)),
+                    UiNode("r/3", text = "走访", clickable = true, bounds = UiBox(110, 100, 210, 150)),
+                ))
+            }
+            override suspend fun openVisit(tree: UiTree, node: UiNode) {
+                assertEquals("走访", node.text)
+                checkAddress = ""
+                description = ""
+                onForm = true
+            }
+            override suspend fun perform(tree: UiTree, node: UiNode, action: Int, value: String?) {
+                when (node.path) {
+                    "r/address/1" -> {
+                        assertEquals(AccessibilityNodeInfo.ACTION_SET_TEXT, action)
+                        checkAddress = checkNotNull(value)
+                    }
+                    "r/description/1" -> {
+                        assertEquals(AccessibilityNodeInfo.ACTION_SET_TEXT, action)
+                        description = checkNotNull(value)
+                    }
+                    "r/submit" -> {
+                        assertEquals(AccessibilityNodeInfo.ACTION_CLICK, action)
+                        assertEquals(VisitContract.DESCRIPTION, description)
+                        submissions += now() to checkAddress
+                        onForm = false
+                    }
+                    else -> error("Unexpected form action")
+                }
+            }
+        }
+        val fence = object : VisitSubmissionFence {
+            override var hash: String? = null
+            override var target: String? = null
+            var confirmedAt: Long? = null
+            override fun mark(hash: String, target: String): Boolean {
+                assertEquals("${ui.target}:housing", target)
+                this.hash = hash
+                this.target = target
+                return true
+            }
+            override fun clear(): Boolean { hash = null; target = null; return true }
+            override fun confirmSubmission(at: Long): Boolean { confirmedAt = at; return true }
+            override fun submissionWaitMs(intervalMs: Long) = confirmedAt?.let { (intervalMs - (now() - it)).coerceAtLeast(0) } ?: 0
+        }
+        val surface = VisitSurfaceGuard()
+        val housing = HousingVisit(ui, surface, TapDispatcher { error("The fixture fits without scrolling") })
+        val driver = AndroidVisitDriver(ui, VisitChoiceVerifier { _, _ -> error("Unexpected population validation") }, fence, now, housing = housing)
+        val runner = VisitRunner(this, driver, now)
+        runner.start(VisitSettings(targetPackage = ui.target, mode = VisitRunMode.COUNT, countText = "2"), VisitExecution.FORMAL)
+        advanceUntilIdle()
+        assertEquals(runner.state.value.message, VisitStatus.COMPLETED, runner.state.value.status)
+        assertEquals(2L, runner.state.value.rounds)
+        assertEquals(2, listReads)
+        assertEquals(listOf(VisitContract.ADDRESS, address), submissions.map { it.second })
+        assertTrue(submissions[1].first - submissions[0].first >= MIN_SUBMISSION_INTERVAL_MS)
+        assertNull(fence.hash)
+    }
+
+    private fun form(vararg row: String): UiTree {
+        val labels = listOf("所属网格", "第五网格") + row + listOf("所有权人姓名", "测试姓名", "所有权人电话")
+        return UiTree(PrivateModel.TARGET, 1, labels.mapIndexed { index, label -> UiNode("r/$index", text = label) })
+    }
+}

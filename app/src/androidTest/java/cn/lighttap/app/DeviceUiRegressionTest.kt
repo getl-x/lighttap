@@ -7,9 +7,14 @@ import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inspector.WindowInspector
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
@@ -84,6 +89,93 @@ class DeviceUiRegressionTest {
         } finally { root.recycle() }
         SystemClock.sleep(300)
     }
+
+    @Test fun bothVisitTabsShowStepRunFirstAndKeepFormalRunAvailable() {
+        automation
+        if (model.service.value == null) reconnectDeviceClickService(inst)
+        waitFor("Service reconnects") { model.service.value != null }
+        val local = model.privateModel
+        val originalVerified = local.verified.value
+        val selected = local.housingSelected.value
+        var activity: Activity? = null
+        @Suppress("DEPRECATION")
+        fun visibleOwnText(): List<String> {
+            val root = automation.rootInActiveWindow ?: return emptyList()
+            return try {
+                if (root.packageName?.toString() != context.packageName) return emptyList()
+                buildList {
+                    fun visit(node: AccessibilityNodeInfo) {
+                        if (node.isVisibleToUser) node.text?.toString()?.let { add(it) }
+                        for (i in 0 until node.childCount) node.getChild(i)?.let {
+                            try { visit(it) } finally { it.recycle() }
+                        }
+                    }
+                    visit(root)
+                }
+            } finally { root.recycle() }
+        }
+        fun overlayHasTitle(title: String): Boolean {
+            var found = false
+            main {
+                fun hasTitle(view: View): Boolean = when {
+                    !view.isShown -> false
+                    view is TextView -> view.text.toString() == title
+                    view is ViewGroup -> (0 until view.childCount).any { hasTitle(view.getChildAt(it)) }
+                    else -> false
+                }
+                found = WindowInspector.getGlobalWindowViews().any { window ->
+                    (window.layoutParams as? WindowManager.LayoutParams)?.type == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY &&
+                        hasTitle(window)
+                }
+            }
+            return found
+        }
+        try {
+            shell("am start -W -n cn.lighttap.app/.MainActivity")
+            waitFor("Main page resumes") {
+                main { activity = androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
+                    .getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED).firstOrNull { it is MainActivity } }
+                activity != null
+            }
+            main {
+                local.session.unlock()
+                local.verified.value = false
+                local.housingSelected.value = false
+            }
+            waitFor("Special tab is visible") { "专用" in visibleOwnText() }
+            assertTrue(clickOwnText("专用"))
+            for (housing in listOf(false, true)) {
+                waitFor("Formal run action is visible") { "进入正式运行" in visibleOwnText() }
+                val labels = visibleOwnText()
+                val stepAction = labels.indexOf("进入逐步运行")
+                assertTrue(stepAction in 0 until labels.indexOf("进入正式运行"))
+                assertFalse("调试页面" in labels)
+                assertTrue(listOf("开始前检查", "运行参数", "记录与诊断").all { it in labels })
+                assertTrue(labels.any { "间隔 ${local.settings.value.waitText} 秒" in it })
+                for (mode in listOf("逐步运行", "正式运行")) {
+                    assertTrue(clickOwnText("进入$mode"))
+                    val title = if (housing) "房屋走访 · $mode" else mode
+                    waitFor("$title overlay is shown") { overlayHasTitle(title) }
+                    main { local.controller?.stopAndHide() }
+                }
+                if (!housing) {
+                    assertTrue(clickOwnText("房屋走访"))
+                    waitFor("Housing tab is selected") { local.housingSelected.value }
+                }
+            }
+            assertTrue(clickOwnText("运行参数"))
+            waitFor("Housing exposes the shared cadence") { "两次提交最小间隔（秒）" in visibleOwnText() }
+        } finally {
+            main {
+                local.controller?.stopAndHide()
+                local.verified.value = originalVerified
+                local.housingSelected.value = selected
+                local.session.lock()
+                activity?.finish()
+            }
+        }
+    }
+
     @Test fun captureSettingsAndOverlaysWithoutBusinessActions() {
         automation
         waitFor("Config loads") { model.loaded.value }

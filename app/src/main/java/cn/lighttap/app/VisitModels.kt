@@ -37,7 +37,7 @@ data class VisitState(
     val remainingWaitMs: Long = 0,
     val lastStep: String = "尚未开始",
     val result: String = "",
-    val message: String = "先完成只读检查，再逐步测试",
+    val message: String = "回到待办页后开始",
     val pendingSubmission: Boolean = false,
 ) {
     val active get() = status in setOf(VisitStatus.RUNNING, VisitStatus.WAITING, VisitStatus.CHECKPOINT, VisitStatus.PAUSED, VisitStatus.ERROR, VisitStatus.FINISH_CONFIRM)

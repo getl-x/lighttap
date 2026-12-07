@@ -64,25 +64,35 @@ internal fun imageOcrRegion(button: UiBox, width: Int, height: Int): UiBox {
 
 /** Reacquire by meaning, with the existing exact record/value rules. Unrelated
  * countdown text may change during OCR; identity, window and target may not. */
-internal class ImageClickGuard(target: String) {
+internal class ImageClickGuard(target: String, private val housing: Boolean = false) {
     private val contract = VisitContract(target)
     fun reacquire(before: UiTree, expected: UiNode, after: UiTree, navigation: Boolean): UiNode {
         contract.target(before); contract.target(after)
         if (before.windowId != after.windowId) throw VisitMismatch("图像识别期间目标窗口变化，已暂停")
         // A newly published dialog/overlay or changed control geometry is not
         // an unrelated text refresh. Never click through such a transition.
-        if (!sameVisitPage(before, after))
+        if (!(if (housing) sameHousingPage(before, after) else sameVisitPage(before, after)))
             throw VisitMismatch("图像识别期间页面结构变化，已暂停")
         val original: UiNode
         val current: UiNode
-        if (navigation) {
+        if (navigation && housing) {
+            original = housingVisitButton(before) ?: throw VisitMismatch(VISIT_BUTTONS_MISSING)
+            current = housingVisitButton(after) ?: throw VisitMismatch(VISIT_BUTTONS_MISSING)
+        } else if (navigation) {
             val old = contract.top(before)
             val fresh = contract.top(after)
             if (old.fingerprint != fresh.fingerprint) throw VisitMismatch("顶部记录变化，禁止点击")
             original = before.node(old.actionPath); current = after.node(fresh.actionPath)
         } else {
-            contract.form(before, null, visualFallback = true); contract.verifyValues(before)
-            contract.form(after, null, visualFallback = true); contract.verifyValues(after)
+            for (tree in listOf(before, after)) {
+                if (housing) {
+                    housingFormEvidence(tree)
+                    contract.verifyValues(tree, housingAddress(tree))
+                } else {
+                    contract.form(tree, null, visualFallback = true)
+                    contract.verifyValues(tree)
+                }
+            }
             original = contract.submit(before); current = contract.submit(after)
         }
         if (expected != original || !current.visible || !current.enabled || !current.bounds.nonEmpty)
@@ -98,8 +108,8 @@ internal class ImageClickFlow(
     private val read: suspend (UiTree, UiNode, Boolean) -> ImageClickEvidence,
     private val tap: suspend (UiTree, UiBox) -> Unit,
     private val now: () -> Long,
+    private val guard: ImageClickGuard = ImageClickGuard(native.target),
 ) {
-    private val guard = ImageClickGuard(native.target)
     suspend fun prepare(tree: UiTree, node: UiNode, navigation: Boolean): PreparedImageClick {
         try {
             val before = native.capture()
@@ -139,6 +149,7 @@ internal class SelectedVisitUiAccess(private val selected: () -> VisitRecognitio
     override val target get() = controls.target
     override val lastClickDispatchMs get() = active.lastClickDispatchMs
     override suspend fun capture() = active.capture()
+    override suspend fun captureVisitList() = active.captureVisitList()
     override suspend fun prepareSubmit(tree: UiTree, node: UiNode) = active.prepareSubmit(tree, node)
     override fun submissionPrepared(tree: UiTree, node: UiNode) = active.submissionPrepared(tree, node)
     override fun discardSubmit() { controls.discardSubmit(); images.discardSubmit() }

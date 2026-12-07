@@ -20,7 +20,8 @@ internal fun CompletionVibrationSettingsCard(model: AppModel) {
     val mode by model.completionVibration.mode.collectAsStateWithLifecycle()
     val runtime by model.runtime.collectAsStateWithLifecycle()
     val visit by model.privateModel.state.collectAsStateWithLifecycle()
-    val editable = runtime.status !in setOf(RunStatus.RUNNING, RunStatus.PAUSED) && !visit.active
+    val housing by model.privateModel.housingState.collectAsStateWithLifecycle()
+    val editable = runtime.status !in setOf(RunStatus.RUNNING, RunStatus.PAUSED) && !visit.active && !housing.active
     val context = LocalContext.current
     var choosing by rememberSaveable { mutableStateOf(false) }
     fun preview(option: CompletionVibration) {

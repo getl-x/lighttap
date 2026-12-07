@@ -39,7 +39,7 @@ class VisitObservation(
         }
     }
 
-    suspend fun read(): UiTree = withTimeoutOrNull(3_000) {
+    suspend fun read(timeoutMs: Long = READ_TIMEOUT_MS): UiTree = withTimeoutOrNull(timeoutMs) {
         while (true) {
             try { return@withTimeoutOrNull capture() } catch (_: VisitReadPending) { delay(80) }
         }
@@ -47,6 +47,7 @@ class VisitObservation(
         error("unreachable")
     } ?: throw VisitMismatch("当前界面持续不可读取，请查看后继续")
     companion object {
+        const val READ_TIMEOUT_MS = 3_000L
         // Includes full Binder/WebView traversals. On the target phone a single
         // read can exceed 1.2s; one changed sample exhausted the former 3s budget
         // before a third read could finish. Still require two identical trees.
