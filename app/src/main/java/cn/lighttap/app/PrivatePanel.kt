@@ -139,7 +139,7 @@ internal fun PrivatePanel(model: AppModel, page: DashboardPage, navigate: (Dashb
                             settings.recognition == VisitRecognition.IMAGE -> "正式运行 · 图像备用"
                             else -> "正式运行"
                         },
-                        description = if (debugging) "填表、返回待办并倒计时，按设定轮数运行。"
+                        description = if (debugging) "填表后显示剩余时间，到点返回待办，按设定轮数运行。"
                             else "按运行设置执行，控制条显示进度和提交倒计时。",
                         action = if (debugging) "进入自动调试" else "进入正式运行", enabled = canArm, emphasized = false,
                     ) { controller?.arm(VisitExecution.FORMAL, task) }
@@ -267,13 +267,12 @@ private fun VisitParameters(local: PrivateModel, settings: VisitSettings, task: 
             value = settings.waitText, onValueChange = { value -> local.edit { it.copy(waitText = value) } },
             label = { Text(if (debugging) "两次返回最小间隔（秒）" else "两次提交最小间隔（秒）") }, enabled = editable, singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(),
-            supportingText = { Text(if (debugging) "范围 61～86400 秒。确认回到待办后开始计时。"
-                else "范围 61～86400 秒。填写和核验计入间隔。") }, isError = settings.error(debugging) != null,
+            supportingText = { Text("范围 61～86400 秒。填写和核验计入间隔。") }, isError = settings.error(debugging) != null,
         )
         settings.error(debugging)?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         TextButton(onClick = { details = !details }) { Text(if (details) "收起运行说明" else "查看计时与核验规则") }
         if (details) {
-            Text(if (debugging) "表单核验后点击左上角返回。待办列表确认后开始计时，暂停期间计时继续。"
+            Text(if (debugging) "确认返回待办后开始计时。下一轮填表后显示剩余时间，到点点击左上角返回。暂停期间计时继续。"
                 else "提交后，从首次识别到待办页按钮或空列表提示开始计时。等待返回期间禁止再次提交，暂停期间计时继续。",
                 style = MaterialTheme.typography.bodySmall)
             Text("待办为空时会先复核。指定轮数未完成时保留进度，可刷新待办后继续。", style = MaterialTheme.typography.bodySmall)

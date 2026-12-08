@@ -42,6 +42,40 @@ class HousingVisitTest {
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun descriptionScrollWaitsThroughATemporarilyUnreadableFormWithoutAnotherGesture() = runTest {
+        val field = UiNode("r/scroll/input", editable = true, bounds = UiBox(20, 1450, 680, 1560))
+        val initial = UiTree("fixture", 1, listOf(
+            UiNode("r/title", text = "新增", bounds = UiBox(0, 192, 720, 275)),
+            UiNode("r/history", text = "走访记录"),
+            UiNode("r/address", text = "住所地址：$address"),
+            UiNode("r/owner", text = "所有权人姓名"),
+            UiNode("r/scroll", scrollable = true, bounds = UiBox(0, 275, 720, 1550)),
+            UiNode("r/scroll/label", text = "走访描述"),
+            field,
+            UiNode("r/submit", text = "提交", bounds = UiBox(0, 1500, 720, 1604)),
+        ))
+        val after = initial.copy(nodes = initial.nodes.map {
+            if (it == field) it.copy(bounds = UiBox(20, 800, 680, 910)) else it
+        })
+        var gestures = 0
+        val bridge = object : VisitUiAccess {
+            override val target = "fixture"
+            override suspend fun capture() = when {
+                gestures == 0 -> initial
+                testScheduler.currentTime < 3_500 -> throw VisitReadPending("目标窗口暂不可读取")
+                else -> after
+            }
+            override suspend fun perform(tree: UiTree, node: UiNode, action: Int, value: String?) {
+                error("Expected the verified scroll gesture")
+            }
+        }
+        val visit = AddressVisit(VisitTask.HOUSING, bridge, VisitSurfaceGuard(), { _, _ -> gestures++ })
+        visit.scrollDescription(initial, field)
+        assertEquals(1, gestures)
+        assertTrue(testScheduler.currentTime in 3_500..8_000)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test fun formalHousingUsesConfiguredRoundsAndWaitsBetweenSubmissions() = verifyHousingRounds(debugging = false)
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -57,6 +91,8 @@ class HousingVisitTest {
         var checkAddress = ""
         var description = ""
         var listReads = 0
+        var addressWrites = 0
+        var addressRelocated = false
         val ui = object : VisitUiAccess {
             override val target = PrivateModel.TARGET
             override val lastClickDispatchMs get() = submissions.lastOrNull()?.first
@@ -74,7 +110,7 @@ class HousingVisitTest {
                     UiNode("r/toolbar/back", description = "返回", clickable = true, bounds = UiBox(0, 96, 82, 178)),
                     UiNode("r/history", text = "走访记录"),
                     UiNode("r/address"), UiNode("r/address/0", text = "检查地址"),
-                    UiNode("r/address/1", text = checkAddress, editable = true),
+                    UiNode(if (addressRelocated) "r/address/2" else "r/address/1", text = checkAddress, editable = true),
                     UiNode("r/description"), UiNode("r/description/0", text = "走访描述"),
                     UiNode("r/description/1", text = description, editable = true),
                     UiNode("r/submit", text = "提交", clickable = true, bounds = UiBox(0, 500, 200, 550)),
@@ -96,8 +132,14 @@ class HousingVisitTest {
             }
             override suspend fun perform(tree: UiTree, node: UiNode, action: Int, value: String?) {
                 when (node.path) {
-                    "r/address/1" -> {
+                    "r/address/1", "r/address/2" -> {
                         assertEquals(AccessibilityNodeInfo.ACTION_SET_TEXT, action)
+                        if (openings.size == 2 && !addressRelocated) {
+                            addressRelocated = true
+                            throw VisitPageChangedBeforeAction()
+                        }
+                        assertEquals(if (addressRelocated) "r/address/2" else "r/address/1", node.path)
+                        addressWrites++
                         checkAddress = checkNotNull(value)
                     }
                     "r/description/1" -> {
@@ -153,6 +195,8 @@ class HousingVisitTest {
         assertTrue(onForm)
         assertTrue(checkAddress.isNotBlank())
         assertEquals(VisitContract.DESCRIPTION, description)
+        assertTrue(addressRelocated)
+        assertEquals(2, addressWrites)
         assertTrue(waiting.remainingWaitMs in 1 until MIN_SUBMISSION_INTERVAL_MS)
         assertEquals(1, if (debugging) returns.size else submissions.size)
         advanceUntilIdle()

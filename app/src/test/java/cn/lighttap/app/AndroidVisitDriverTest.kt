@@ -93,6 +93,41 @@ class AndroidVisitDriverTest {
     }
     private fun TestScope.runner(driver: VisitDriver) = VisitRunner(backgroundScope, driver, { testScheduler.currentTime })
     private val plan = VisitSettings(targetPackage = "fixture")
+
+    @Test fun fillDoesNotRetryOnAnotherRecordOrAfterAnUncertainWrite() = runTest {
+        for (changedRecord in listOf(true, false)) {
+            val now = { testScheduler.currentTime }
+            val ui = Ui(now)
+            var writeAttempts = 0
+            val bridge = object : VisitUiAccess by ui {
+                override suspend fun perform(tree: UiTree, node: UiNode, action: Int, value: String?) {
+                    assertEquals(AccessibilityNodeInfo.ACTION_SET_TEXT, action)
+                    writeAttempts++
+                    if (changedRecord) {
+                        ui.form = ui.form.copy(nodes = ui.form.nodes.map {
+                            if (it.path == "r/2/1") it.copy(text = "另一条记录") else it
+                        })
+                        throw VisitPageChangedBeforeAction()
+                    }
+                    ui.perform(tree, node, action, value)
+                    throw VisitMismatch("系统未确认本次控件操作，已暂停")
+                }
+            }
+            val driver = AndroidVisitDriver(bridge, VisitChoiceVerifier { _, _ -> }, Fence(now), now)
+            driver.execute(VisitStep.OPEN_FORM)
+            driver.execute(VisitStep.WAIT_FORM)
+            val stopped = try {
+                driver.execute(VisitStep.FILL_ADDRESS)
+                error("Expected a pause")
+            } catch (failure: VisitMismatch) {
+                failure.reason
+            }
+            assertEquals(if (changedRecord) "运行期间表单记录已变化，已暂停" else "系统未确认本次控件操作，已暂停", stopped)
+            assertEquals(1, writeAttempts)
+            assertEquals(if (changedRecord) "" else VisitContract.ADDRESS, ui.form.node("r/4/1").text)
+        }
+    }
+
     @Test fun debugPopulationReturnsViaTheFormHeaderWithoutTouchingSubmit() = runTest {
         val ui = Ui { testScheduler.currentTime }.apply {
             form = form.copy(nodes = form.nodes.map {

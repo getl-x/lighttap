@@ -13,8 +13,6 @@ internal class AddressVisit(
     private val gesture: suspend (UiTree, ClickPoint) -> Unit,
     private val recheck: suspend (suspend () -> Unit) -> Unit = { it() },
 ) {
-    private val observations = VisitObservation(capture = bridge::capture)
-
     fun fullyVisible(tree: UiTree, field: UiNode): Boolean =
         field.bounds.bottom <= footerTop(tree) && visitFieldFullyVisible(tree, field)
 
@@ -29,11 +27,13 @@ internal class AddressVisit(
         scrollForm(tree, scroll, ::checkForm)
         val moved = withTimeoutOrNull(8_000) {
             while (true) {
-                val fresh = observations.read()
-                checkForm(fresh)
-                // An off-screen field can keep the same clipped bounds after a partial scroll.
-                if (fresh.under(scroll.path).any { it.visible && before[it.path]?.let { old -> old != it.bounds } == true }) {
-                    return@withTimeoutOrNull true
+                val fresh = try { bridge.capture() } catch (_: VisitReadPending) { null }
+                if (fresh != null) {
+                    checkForm(fresh)
+                    // An off-screen field can keep the same clipped bounds after a partial scroll.
+                    if (fresh.under(scroll.path).any { it.visible && before[it.path]?.let { old -> old != it.bounds } == true }) {
+                        return@withTimeoutOrNull true
+                    }
                 }
                 delay(150)
             }

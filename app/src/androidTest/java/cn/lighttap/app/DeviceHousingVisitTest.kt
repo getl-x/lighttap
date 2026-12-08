@@ -201,6 +201,95 @@ class DeviceHousingVisitTest {
         }
     }
 
+    @Test fun handlesTheColorOsPromptDuringTheFormalCountdown() = runBlocking {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("verifyFormalColorOsPrompt") == "true")
+        val app = inst.targetContext.appModel
+        if (app.service.value == null) reconnectDeviceClickService(inst)
+        val service = withTimeout(10_000) { app.service.first { it != null } }!!
+        val model = app.privateModel
+        val task = VisitTask.HOUSING
+        val native = AndroidUiBridge(service, PrivateModel.TARGET, visitButton = task::visitButton) { null }
+        val observations = VisitObservation(capture = native::capture)
+        val initial = observations.read(task.listReadTimeoutMs)
+        assertTrue(task.pendingPage(initial) && task.visitButton(initial) != null)
+        val prefs = service.getSharedPreferences("operation_fence", android.content.Context.MODE_PRIVATE)
+        val priorFence = prefs.all
+        var countdownStart: Long? = null
+        val fence = object : VisitSubmissionFence {
+            override val hash: String? = null
+            override val target: String? = null
+            override fun mark(hash: String, target: String): Boolean = error("This device test must never submit")
+            override fun clear() = false
+            override fun submissionWaitMs(intervalMs: Long): Long {
+                val now = SystemClock.elapsedRealtime()
+                val start = countdownStart ?: now.also { countdownStart = it }
+                return (intervalMs - (now - start)).coerceAtLeast(0)
+            }
+        }
+        val original = withContext(Dispatchers.Main) {
+            model.unlock(VisitAccess.FORMAL)
+            model.settings.value.also {
+                val wait = args.getString("formalColorOsWait") ?: "61"
+                model.edit { settings ->
+                    settings.copy(mode = VisitRunMode.ONCE, waitText = wait, recognition = VisitRecognition.CONTROLS)
+                }
+            }
+        }
+        try {
+            withTimeout(5_000) { model.saving.first { !it } }
+            val controller = withContext(Dispatchers.Main) {
+                model.connect(service, fence)
+                checkNotNull(model.controller).apply {
+                    assertFalse(debugging)
+                    arm(VisitExecution.FORMAL, task)
+                    toggle()
+                }
+            }
+            val state = model.visitState(task)
+            val waiting = withTimeout(45_000) {
+                state.first { it.status in setOf(VisitStatus.WAITING, VisitStatus.ERROR, VisitStatus.PAUSED) }
+            }
+            val before = SystemClock.elapsedRealtime()
+            val alreadyHandled = controller.colorOsPromptsKeptEnabled
+            assertEquals(waiting.message, VisitStatus.WAITING, waiting.status)
+            assertEquals(VisitStep.SUBMIT, waiting.step)
+            inst.sendStatus(2, Bundle().apply {
+                putLong("formal_countdown_started_ms", waiting.remainingWaitMs)
+                putInt("coloros_prompts_before_countdown", alreadyHandled)
+            })
+            val handled = withTimeoutOrNull(waiting.remainingWaitMs - 7_000) {
+                while (controller.colorOsPromptsKeptEnabled <= alreadyHandled && state.value.status == VisitStatus.WAITING) delay(100)
+                controller.colorOsPromptsKeptEnabled > alreadyHandled
+            }
+            assertTrue("The real ColorOS prompt must be handled during the formal countdown. ${state.value.message}", handled == true)
+            val observed = withTimeout(5_000) {
+                state.first { it.status != VisitStatus.WAITING || it.remainingWaitMs <= waiting.remainingWaitMs - 2_000 }
+            }
+            assertEquals(observed.message, VisitStatus.WAITING, observed.status)
+            assertEquals(VisitStep.SUBMIT, observed.step)
+            assertTrue(kotlin.math.abs((waiting.remainingWaitMs - observed.remainingWaitMs) -
+                (SystemClock.elapsedRealtime() - before)) < 2_000)
+            val form = observations.read(task.listReadTimeoutMs)
+            assertTrue(task.formPublished(form))
+            VisitContract(native.target).verifyValues(form, task.expectedAddress(form))
+            assertFalse(observed.pendingSubmission)
+            assertEquals(priorFence, prefs.all)
+            inst.sendStatus(2, Bundle().apply {
+                putInt("coloros_prompts_during_formal_wait", controller.colorOsPromptsKeptEnabled - alreadyHandled)
+                putLong("formal_countdown_after_prompt_ms", observed.remainingWaitMs)
+            })
+        } finally {
+            withContext(Dispatchers.Main) {
+                model.clearTask()
+                model.edit { original }
+                model.connect(service)
+            }
+            withTimeout(5_000) { model.saving.first { !it } }
+        }
+    }
+
     @Test fun handlesBannerManualTouchAndLockWhileWaiting() = runBlocking {
         val inst = InstrumentationRegistry.getInstrumentation()
         assumeTrue(InstrumentationRegistry.getArguments().getString("verifyVisitInterruptions") == "true")

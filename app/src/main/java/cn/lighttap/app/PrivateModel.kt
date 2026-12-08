@@ -29,10 +29,15 @@ class PrivateModel(private val context: Context) {
     val session = PrivateSession()
     private val preferences = context.getSharedPreferences("local_options", Context.MODE_PRIVATE)
     private val debugPreferences = context.getSharedPreferences("debug_visit_options", Context.MODE_PRIVATE)
-    internal val weekdayReminder = WeekdayRunReminder(
-        { preferences.getString("last_weekday_reminder_${it.name}", null) },
-        { slot, date -> preferences.edit().putString("last_weekday_reminder_${slot.name}", date).commit() },
-    )
+    private val weekdayReminders = mapOf(VisitAccess.FORMAL to preferences, VisitAccess.DEBUG to debugPreferences)
+        .mapValues { (_, source) ->
+            WeekdayRunReminder(
+                { source.getString("last_weekday_reminder_${it.name}", null) },
+                { slot, date -> source.edit().putString("last_weekday_reminder_${slot.name}", date).commit() },
+            )
+        }
+    internal fun claimWeekdayReminder(access: VisitAccess, time: LocalDateTime, state: VisitState) =
+        weekdayReminders.getValue(access).claim(time, state)
     private var waitMigrationFailed = false
     private fun restoredWait(): String {
         val saved = preferences.getString("wait", null)
@@ -314,7 +319,7 @@ class PrivateController internal constructor(
         }
         scope.launch {
             while (isActive) {
-                if (!debugging) model.weekdayReminder.claim(LocalDateTime.now(), activeState.value)?.let(::showWorkReminder)
+                model.claimWeekdayReminder(access, LocalDateTime.now(), activeState.value)?.let(::showWorkReminder)
                 val taskId = model.session.taskId
                 if (model.session.unlocked.value && taskId != null) {
                     val tasks = service.getSystemService(android.app.ActivityManager::class.java).appTasks

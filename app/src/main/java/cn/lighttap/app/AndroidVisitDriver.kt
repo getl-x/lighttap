@@ -99,7 +99,6 @@ class AndroidVisitDriver internal constructor(
     private var returnedToList = false
     override val debugging get() = debugControls != null
     private var debugReturning = false
-    private var debugReturnAt: Long? = null
     private var scrolls = 0
     private var opening = false
     private var openingAt: Long? = null
@@ -129,7 +128,7 @@ class AndroidVisitDriver internal constructor(
     override val pendingSubmission: Boolean get() = fence.hash != null
     override val managesSubmissionTiming = true
     override fun submissionWaitMs(intervalMs: Long) = if (debugging)
-        debugReturnAt?.let { (intervalMs - (now() - it).coerceAtLeast(0)).coerceAtLeast(0) } ?: 0L
+        lastConfirmation?.let { (intervalMs - (now() - it.anchorMs).coerceAtLeast(0)).coerceAtLeast(0) } ?: 0L
         else fence.submissionWaitMs(intervalMs)
     override suspend fun begin() {
         if (otherTaskPending) throw VisitMismatch("请回到原走访任务确认上次提交结果")
@@ -323,18 +322,13 @@ class AndroidVisitDriver internal constructor(
             val at = waitForList()
             if (debugging) {
                 debugReturning = false
-                debugReturnAt = at
-                returnedToList = true
-                formIdentity = null
-                expectedEnterprise = null
-                diagnostics.record(VisitDebugEvent(VisitDebugKind.RETURN_CONFIRMED, step = step, pending = false, ok = true))
-                return VisitEffect(message = "已返回待办，调试轮次已确认")
+            } else {
+                val returnedRecord = fence.hash?.takeIf { it.startsWith("record:") }
+                if (!fence.confirmSubmission(at)) throw VisitMismatch("提交确认计时保存失败，保留保护标记")
+                if (!fence.clear()) throw VisitMismatch("提交已核对，但保护标记未能清除；保持暂停")
+                lastReturnedRecord = returnedRecord
             }
-            val returnedRecord = fence.hash?.takeIf { it.startsWith("record:") }
-            if (!fence.confirmSubmission(at)) throw VisitMismatch("提交确认计时保存失败，保留保护标记")
-            if (!fence.clear()) throw VisitMismatch("提交已核对，但保护标记未能清除；保持暂停")
             lastConfirmation = ReturnConfirmation(at, "已返回待办页")
-            lastReturnedRecord = returnedRecord
             returnedToList = true
             formIdentity = null
             expectedEnterprise = null
@@ -428,11 +422,14 @@ class AndroidVisitDriver internal constructor(
     private suspend fun fill(label: String, expectedValue: (UiTree) -> String): VisitEffect {
         val tree = checkedForm()
         val value = expectedValue(tree)
-        val field = contract.field(tree, label)
-        if (!fullyVisible(tree, field)) throw VisitMismatch("输入框未完整显示，已暂停且未输入")
-        val before = contract.value(field)
-        if (before.isNotEmpty() && before != value) throw VisitMismatch("已有字段内容冲突，禁止覆盖")
-        if (before != value) bridge.perform(tree, field, AccessibilityNodeInfo.ACTION_SET_TEXT, value)
+        try {
+            writeFieldIfNeeded(tree, label, value)
+        } catch (changed: VisitPageChangedBeforeAction) {
+            // No write was dispatched. Reacquire once and require the same record and value.
+            val refreshed = checkedForm()
+            if (evidence(tree) != evidence(refreshed) || expectedValue(refreshed) != value) throw changed
+            writeFieldIfNeeded(refreshed, label, value)
+        }
         // ACTION_SET_TEXT can acknowledge before the WebView publishes its updated node.
         // Observe only; never dispatch the write again or accept a different nonempty value.
         var remainingChecks = 12
@@ -447,6 +444,14 @@ class AndroidVisitDriver internal constructor(
         val after = stable(updated); checkForm(after)
         if (contract.fieldValue(after, label) != value) throw VisitMismatch("填写后回读不一致，禁止继续")
         return VisitEffect(message = "本字段填写并回读通过；未执行其他字段操作")
+    }
+
+    private suspend fun writeFieldIfNeeded(tree: UiTree, label: String, value: String) {
+        val field = contract.field(tree, label)
+        if (!fullyVisible(tree, field)) throw VisitMismatch("输入框未完整显示，已暂停且未输入")
+        val before = contract.value(field)
+        if (before.isNotEmpty() && before != value) throw VisitMismatch("已有字段内容冲突，禁止覆盖")
+        if (before != value) bridge.perform(tree, field, AccessibilityNodeInfo.ACTION_SET_TEXT, value)
     }
     private suspend fun hasVisitButtons(tree: UiTree): Boolean =
         task.ownsList(tree) && (visitButton(tree) != null || bridge.findVisitImage(tree) != null)
@@ -554,7 +559,8 @@ class AndroidVisitDriver internal constructor(
     }
     override fun release() {
         invalidatePrepared(); formIdentity = null; expectedEnterprise = null; lastReturnedRecord = null; returnedToList = false
-        debugReturning = false; debugReturnAt = null
+        debugReturning = false
+        if (debugging) lastConfirmation = null
         scrolls = 0; opening = false; openingAt = null; retryOpening = false
     }
     override suspend fun clearRuntime(): Boolean {

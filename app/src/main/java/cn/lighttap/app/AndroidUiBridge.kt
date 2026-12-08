@@ -141,7 +141,7 @@ internal class AndroidUiBridge(
         try {
             foreground.afterRecheck { performOnVerifiedNode(tree, node, action, value, navigation) { dispatched = true } }
         } catch (error: VisitMismatch) {
-            if (!dispatched) throw VisitPreActionMismatch(error.reason)
+            if (!dispatched && error !is VisitPreActionMismatch) throw VisitPreActionMismatch(error.reason)
             throw error
         }
     }
@@ -156,7 +156,7 @@ internal class AndroidUiBridge(
                 captureFresh(visibleList = optimizeListNavigation)
             }
         } else samePage(tree, VisitObservation { captureFresh() }.read())
-        if (!matches) throw VisitMismatch("执行前页面发生变化，已暂停")
+        if (!matches) throw VisitPageChangedBeforeAction()
         if (!node.visible || !node.enabled || !node.bounds.nonEmpty) throw VisitMismatch("目标控件不可操作")
         val panel = withContext(Dispatchers.Main.immediate) { overlayBounds() }
         val notice = withContext(Dispatchers.Main.immediate) {
