@@ -93,6 +93,38 @@ class AndroidVisitDriverTest {
     }
     private fun TestScope.runner(driver: VisitDriver) = VisitRunner(backgroundScope, driver, { testScheduler.currentTime })
     private val plan = VisitSettings(targetPackage = "fixture")
+    @Test fun debugPopulationReturnsViaTheFormHeaderWithoutTouchingSubmit() = runTest {
+        val ui = Ui { testScheduler.currentTime }.apply {
+            form = form.copy(nodes = form.nodes.map {
+                if (it.path == "r/0") it.copy(path = "r/header/title", bounds = UiBox(328, 212, 391, 253)) else it
+            } + listOf(
+                UiNode("r/header", bounds = UiBox(0, 192, 720, 275)),
+                UiNode("r/header/back", clickable = true, bounds = UiBox(0, 192, 90, 275)),
+                UiNode("r/header/back/icon", text = "\ue668", bounds = UiBox(25, 217, 56, 248)),
+            ))
+        }
+        var returns = 0
+        val debugControls = object : VisitUiAccess by ui {
+            override suspend fun perform(tree: UiTree, node: UiNode, action: Int, value: String?) {
+                assertEquals("r/header/back", node.path)
+                assertEquals(AccessibilityNodeInfo.ACTION_CLICK, action)
+                returns++
+                ui.opened = false
+            }
+        }
+        val fence = Fence().apply { mark("existing-formal-run", "fixture") }
+        val driver = AndroidVisitDriver(ui, VisitChoiceVerifier { _, _ -> }, fence, { testScheduler.currentTime },
+            debugControls = debugControls)
+        val task = runner(driver)
+        task.start(plan, VisitExecution.FORMAL)
+        advanceTimeBy(5_000); runCurrent()
+        assertEquals(task.state.value.message, VisitStatus.COMPLETED, task.state.value.status)
+        assertEquals(1, returns)
+        assertFalse(ui.submitted)
+        assertEquals(0, ui.prepared)
+        assertEquals("existing-formal-run", fence.hash)
+    }
+
     @Test fun clearingRuntimeResetsPendingRoundButPreservesSubmissionCooldown() = runTest {
         val ui = Ui { testScheduler.currentTime }.apply { refreshDelay = 60_000 }
         val fence = Fence { testScheduler.currentTime }

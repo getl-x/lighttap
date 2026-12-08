@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Build
@@ -27,6 +28,7 @@ import org.json.JSONObject
 class PrivateModel(private val context: Context) {
     val session = PrivateSession()
     private val preferences = context.getSharedPreferences("local_options", Context.MODE_PRIVATE)
+    private val debugPreferences = context.getSharedPreferences("debug_visit_options", Context.MODE_PRIVATE)
     internal val weekdayReminder = WeekdayRunReminder(
         { preferences.getString("last_weekday_reminder_${it.name}", null) },
         { slot, date -> preferences.edit().putString("last_weekday_reminder_${slot.name}", date).commit() },
@@ -39,13 +41,24 @@ class PrivateModel(private val context: Context) {
         if (saved != updated) waitMigrationFailed = !preferences.edit().putString("wait", updated).commit()
         return updated
     }
-    val settings = MutableStateFlow(VisitSettings(
-        targetPackage = TARGET,
-        mode = runCatching { VisitRunMode.valueOf(preferences.getString("mode", "ONCE")!!) }.getOrDefault(VisitRunMode.ONCE),
-        countText = preferences.getString("count", "1") ?: "1",
-        waitText = restoredWait(),
-        recognition = runCatching { VisitRecognition.valueOf(preferences.getString("recognition", "CONTROLS")!!) }.getOrDefault(VisitRecognition.CONTROLS),
-    ))
+    private fun readSettings(source: SharedPreferences, defaults: VisitSettings) = defaults.copy(
+        mode = runCatching { VisitRunMode.valueOf(source.getString("mode", defaults.mode.name)!!) }.getOrDefault(defaults.mode),
+        countText = source.getString("count", defaults.countText) ?: defaults.countText,
+        waitText = source.getString("wait", defaults.waitText) ?: defaults.waitText,
+        recognition = runCatching { VisitRecognition.valueOf(source.getString("recognition", defaults.recognition.name)!!) }.getOrDefault(defaults.recognition),
+    )
+    private class SettingsSlot(val preferences: SharedPreferences, var value: VisitSettings, var error: String? = null) {
+        val updates = Channel<VisitSettings>(Channel.CONFLATED)
+        var saving = false
+    }
+
+    private val formalSettings = SettingsSlot(preferences, readSettings(preferences, VisitSettings(targetPackage = TARGET))
+        .copy(waitText = restoredWait()), if (waitMigrationFailed) "等待设置保存失败，请重新保存后开始" else null)
+    private val debugSettings = SettingsSlot(debugPreferences,
+        readSettings(debugPreferences, formalSettings.value.copy(mode = VisitRunMode.CONTINUOUS)))
+    val settings = MutableStateFlow(formalSettings.value)
+    private var settingsAccess = VisitAccess.FORMAL
+    private val settingsSlot get() = if (settingsAccess == VisitAccess.DEBUG) debugSettings else formalSettings
     val state = MutableStateFlow(VisitState())
     internal val housingState = MutableStateFlow(VisitState())
     internal val housingSelected = MutableStateFlow(false)
@@ -53,10 +66,18 @@ class PrivateModel(private val context: Context) {
     val probeResult = MutableStateFlow("尚未进行只读检查")
     internal val housingProbeResult = MutableStateFlow("尚未进行只读检查")
     val verified = MutableStateFlow(preferences.getBoolean(settings.value.recognition.confirmationKey, false))
-    val storageError = MutableStateFlow<String?>(if (waitMigrationFailed) "等待设置保存失败，请重新保存后开始" else null)
+    val storageError = MutableStateFlow(formalSettings.error)
     val saving = MutableStateFlow(false)
     val history = MutableStateFlow<List<VisitHistoryEntry>>(emptyList())
     internal val housingHistory = MutableStateFlow<List<VisitHistoryEntry>>(emptyList())
+    private val debugHistory = MutableStateFlow<List<VisitHistoryEntry>>(emptyList())
+    private val debugHousingHistory = MutableStateFlow<List<VisitHistoryEntry>>(emptyList())
+    internal fun visitHistory(housing: Boolean, debugging: Boolean) = when {
+        debugging && housing -> debugHousingHistory
+        debugging -> debugHistory
+        housing -> housingHistory
+        else -> history
+    }
     private val settingsScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val debugLog = VisitDebugLog(File(context.noBackupFilesDir, "visit_debug"), settingsScope,
         elapsedTime = { SystemClock.elapsedRealtime() })
@@ -64,17 +85,24 @@ class PrivateModel(private val context: Context) {
     val debugExportBusy = MutableStateFlow(false)
     val runtimeCacheBusy = MutableStateFlow(false)
     val debugExportMessage = MutableStateFlow<String?>(null)
-    private val settingsQueue = Channel<VisitSettings>(Channel.CONFLATED)
     init {
+        saveSettings(formalSettings)
+        saveSettings(debugSettings)
+    }
+    private fun saveSettings(slot: SettingsSlot) {
         settingsScope.launch {
-            for (updated in settingsQueue) {
+            for (updated in slot.updates) {
                 val saved = withContext(Dispatchers.IO) {
-                    preferences.edit().putString("mode", updated.mode.name).putString("count", updated.countText).putString("wait", updated.waitText)
+                    slot.preferences.edit().putString("mode", updated.mode.name).putString("count", updated.countText).putString("wait", updated.waitText)
                         .putString("recognition", updated.recognition.name).commit()
                 }
-                if (updated == settings.value) {
-                    storageError.value = if (saved) null else "设置保存失败，请检查存储空间；禁止开始"
-                    saving.value = false
+                if (updated == slot.value) {
+                    slot.error = if (saved) null else "设置保存失败，请检查存储空间；禁止开始"
+                    slot.saving = false
+                    if (settingsSlot === slot) {
+                        storageError.value = slot.error
+                        saving.value = false
+                    }
                 }
             }
         }
@@ -82,8 +110,8 @@ class PrivateModel(private val context: Context) {
     internal fun record(previous: VisitState, current: VisitState, housing: Boolean = false) {
         // No tree, field values, record identity or screenshots enter this bounded in-memory log.
         if (previous.status == current.status && previous.lastStep == current.lastStep && previous.rounds == current.rounds) return
-        val events = if (housing) housingHistory else history
-        events.value = (events.value + VisitHistoryEntry(System.currentTimeMillis(), current.rounds, current.step.title, current.message)).takeLast(30)
+        val events = visitHistory(housing, current.debugging)
+        events.value = (events.value + VisitHistoryEntry(System.currentTimeMillis(), current.rounds, current.step.label(current.debugging), current.message)).takeLast(30)
     }
     @Suppress("DEPRECATION")
     internal suspend fun prepareDebugExport(): String {
@@ -101,6 +129,7 @@ class PrivateModel(private val context: Context) {
             .put("visitTask", if (housing) "housing" else "population")
             .put("serviceConnected", controller != null).put("status", current.status.name).put("step", current.step.name)
             .put("execution", current.execution.name).put("rounds", current.rounds).put("pendingSubmission", current.pendingSubmission)
+            .put("debugRun", current.debugging)
             .put("reason", safeVisitDebugReason(current.message)).put("intervalMs", settings.value.waitText.toLongOrNull()?.times(1_000) ?: JSONObject.NULL)
         screen?.let { environment.put("screen", JSONObject().put("width", it.width).put("height", it.height)
             .put("densityDpi", it.densityDpi).put("rotation", it.rotation)) }
@@ -134,28 +163,53 @@ class PrivateModel(private val context: Context) {
         if (visitActive || controller?.probing == true) return
         val updated = change(settings.value)
         settings.value = updated
-        verified.value = preferences.getBoolean(updated.recognition.confirmationKey, false)
+        val slot = settingsSlot
+        slot.value = updated
+        if (settingsAccess == VisitAccess.FORMAL)
+            verified.value = preferences.getBoolean(updated.recognition.confirmationKey, false)
+        slot.saving = true
         saving.value = true
-        settingsQueue.trySend(updated)
+        slot.updates.trySend(updated)
         if (updated.recognition == VisitRecognition.IMAGE) controller?.warmImageRecognition()
     }
-    internal fun connect(service: ClickAccessibilityService, fence: VisitSubmissionFence = AndroidSubmissionFence(service)) {
+    internal fun unlock(access: VisitAccess) {
+        if (settingsAccess != access) {
+            settingsAccess = access
+            settings.value = settingsSlot.value
+            storageError.value = settingsSlot.error
+            saving.value = settingsSlot.saving
+            probeResult.value = "尚未进行只读检查"
+            housingProbeResult.value = "尚未进行只读检查"
+        }
+        session.unlock(access)
+        val service = context.appModel.service.value
+        if (service != null && controller?.access != access) connect(service)
+    }
+
+    internal fun connect(service: ClickAccessibilityService, fence: VisitSubmissionFence? = null) {
         controller?.disconnect()
-        controller = PrivateController(service, this, fence)
+        val access = session.access.value ?: VisitAccess.FORMAL
+        val selectedFence = if (access == VisitAccess.DEBUG) DebugVisitFence else fence ?: AndroidSubmissionFence(service)
+        controller = PrivateController(service, this, selectedFence, access)
     }
     fun disconnect() { controller?.disconnect(); controller = null }
     fun clearTask() { controller?.stopAndHide(); session.lock() }
     fun confirmTest() {
         val saved = preferences.edit().putBoolean(settings.value.recognition.confirmationKey, true).commit()
         verified.value = saved
-        if (!saved) storageError.value = "测试确认未能保存"
+        if (!saved) {
+            formalSettings.error = "测试确认未能保存"
+            storageError.value = formalSettings.error
+        }
     }
     companion object { const val TARGET = "cn.dreamdt.axchat.mztimsc" }
 }
 data class VisitHistoryEntry(val timeMs: Long, val rounds: Long, val step: String, val message: String)
 class PrivateController internal constructor(
     private val service: ClickAccessibilityService, private val model: PrivateModel, fence: VisitSubmissionFence,
+    internal val access: VisitAccess,
 ) {
+    internal val debugging = access == VisitAccess.DEBUG
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val overlay = PrivateOverlay(service, this)
     private val workReminder = WorkReminderDisplay(service)
@@ -185,18 +239,21 @@ class PrivateController internal constructor(
         DiagnosedVisitUiAccess(SelectedVisitUiAccess({ model.settings.value.recognition },
             SurfaceVisitUiAccess(native, surface), images), model.debugLog) { SystemClock.elapsedRealtime() }
     private val vision = AndroidChoiceVision(service, surface)
-    private val driver = AndroidVisitDriver(visitBridge(nativeBridge, imageBridge), vision, fence, { SystemClock.elapsedRealtime() }, model.debugLog) {
+    private val driver = AndroidVisitDriver(visitBridge(nativeBridge, imageBridge), vision, fence, { SystemClock.elapsedRealtime() },
+        model.debugLog, debugControls = if (debugging) SurfaceVisitUiAccess(nativeBridge, surface) else null) {
         if (shown && !housingArmed) overlay.prepare(runner.state.value, mode)
     }
     private val housingDriver = AndroidVisitDriver(visitBridge(housingBridge, housingImageBridge), vision, fence, { SystemClock.elapsedRealtime() },
         model.debugLog, housing = HousingVisit(housingBridge, surface, gesture = { tree, point ->
             housingBridge.gestureIfTarget(tree, point) ?: throw VisitReadPending("执行前目标窗口暂不可读取")
-        }, recheck = { attempt -> foreground.afterRecheck { attempt() } })) {
+        }, recheck = { attempt -> foreground.afterRecheck { attempt() } }),
+        debugControls = if (debugging) SurfaceVisitUiAccess(housingBridge, surface) else null) {
         if (shown && housingArmed) overlay.prepare(housingRunner.state.value, mode)
     }
     private val runner: VisitRunner = createRunner(driver)
     private val housingRunner: VisitRunner = createRunner(housingDriver)
-    private fun createRunner(driver: VisitDriver) = VisitRunner(scope, driver, { SystemClock.elapsedRealtime() }, { notifyPause() }, { model.confirmTest() },
+    private fun createRunner(driver: VisitDriver) = VisitRunner(scope, driver, { SystemClock.elapsedRealtime() }, { notifyPause() },
+        { if (!debugging) model.confirmTest() },
         onCompleted = { vibration.complete(service.appModel.completionVibration.mode.value) }, diagnostics = model.debugLog)
     private var mode = VisitExecution.FORMAL
     internal var housingArmed = false
@@ -261,9 +318,7 @@ class PrivateController internal constructor(
         }
         scope.launch {
             while (isActive) {
-                model.weekdayReminder.claim(LocalDateTime.now(), activeState.value)?.let { event ->
-                    showWorkReminder(event)
-                }
+                if (!debugging) model.weekdayReminder.claim(LocalDateTime.now(), activeState.value)?.let(::showWorkReminder)
                 val taskId = model.session.taskId
                 if (model.session.unlocked.value && taskId != null) {
                     val tasks = service.getSystemService(android.app.ActivityManager::class.java).appTasks
@@ -281,7 +336,7 @@ class PrivateController internal constructor(
         } }
     }
     private fun authorized(): Boolean {
-        if (!model.session.unlocked.value) { service.notice("请先打开对应页面"); return false }
+        if (model.session.access.value != access) { service.notice("请先打开对应页面"); return false }
         return true
     }
     fun arm(execution: VisitExecution, housing: Boolean = false) {
@@ -293,7 +348,7 @@ class PrivateController internal constructor(
         if (service.appModel.runtime.value.status in setOf(RunStatus.RUNNING, RunStatus.PAUSED)) { service.notice("请先停止普通连点任务"); return }
         if (Build.VERSION.SDK_INT < 30) { service.notice("专用功能需要 Android 11 及以上的画面核验能力"); return }
         if (model.saving.value) { service.notice("设置正在保存，请稍后开始"); return }
-        val error = model.settings.value.error() ?: model.storageError.value
+        val error = model.settings.value.error(debugging) ?: model.storageError.value
         if (error != null) { service.notice(error); return }
         if (!runCatching { service.packageManager.getApplicationInfo(PrivateModel.TARGET, 0) }.isSuccess) { service.notice("未发现已绑定的目标应用"); return }
         if ((if (housing) housingDriver else driver).otherTaskPending) {

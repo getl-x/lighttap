@@ -14,7 +14,7 @@ class VisitRunner(
     private val onCompleted: () -> Unit = {},
     private val diagnostics: VisitDiagnostics = VisitDiagnostics.NONE,
 ) {
-    private val mutable = MutableStateFlow(VisitState())
+    private val mutable = MutableStateFlow(VisitState(debugging = driver.debugging))
     val state: StateFlow<VisitState> = mutable
     private var settings = VisitSettings()
     private var worker: Job? = null
@@ -26,11 +26,11 @@ class VisitRunner(
 
     fun start(plan: VisitSettings, execution: VisitExecution) {
         if (state.value.active || worker?.isActive == true) return
-        val problem = plan.error()
-        if (problem != null) { mutable.value = VisitState(message = problem); onError(problem); return }
+        val problem = plan.error(driver.debugging)
+        if (problem != null) { mutable.value = VisitState(message = problem, debugging = driver.debugging); onError(problem); return }
         settings = plan
         initialized = false; stepBudget = 30_000; stepSince = null
-        mutable.value = VisitState(status = VisitStatus.RUNNING, execution = execution, message = "正在检查")
+        mutable.value = VisitState(status = VisitStatus.RUNNING, execution = execution, message = "正在检查", debugging = driver.debugging)
         debug(VisitDebugKind.START, waitMs = plan.waitMs)
         launchWorker()
     }
@@ -53,6 +53,10 @@ class VisitRunner(
                 while (isActive && token == generation) {
                     val step = state.value.step
                     if (step == VisitStep.GAP) {
+                        if (driver.debugging) {
+                            awaitSubmissionSlot(token)
+                            if (token != generation) return@launch
+                        }
                         debug(VisitDebugKind.STEP_START)
                         withTimeout(stepBudget.coerceAtLeast(1)) { driver.validate(VisitStep.GAP) }
                         if (token != generation) return@launch
@@ -61,7 +65,7 @@ class VisitRunner(
                         stepBudget = 30_000
                         continue
                     }
-                    if (step == VisitStep.SUBMIT) {
+                    if (step == VisitStep.SUBMIT && !driver.debugging) {
                         val lead = if (state.value.execution == VisitExecution.FORMAL) driver.submissionPreparationLeadMs else 0
                         if (lead > 0) {
                             awaitSubmissionSlot(token, lead)
@@ -77,7 +81,8 @@ class VisitRunner(
                     }
                     ensureActive()
                     if (token != generation) return@launch
-                    mutable.value = state.value.copy(message = "正在${step.title}", pendingSubmission = driver.pendingSubmission)
+                    val label = step.label(driver.debugging)
+                    mutable.value = state.value.copy(message = "正在$label", pendingSubmission = driver.pendingSubmission)
                     debug(VisitDebugKind.STEP_START)
                     if (step == VisitStep.WAIT_LIST && stepBudget == 30_000L) stepBudget = 120_000
                     stepSince = now()
@@ -85,7 +90,7 @@ class VisitRunner(
                         driver.validate(step)
                         ensureActive()
                         try { driver.execute(step) }
-                        finally { if (step == VisitStep.SUBMIT && !driver.managesSubmissionTiming) lastSubmissionAt = now() }
+                        finally { if (step == VisitStep.SUBMIT && !driver.debugging && !driver.managesSubmissionTiming) lastSubmissionAt = now() }
                     }
                     debug(VisitDebugKind.STEP_DONE, durationMs = stepSince?.let { now() - it })
                     chargeStep()
@@ -113,9 +118,9 @@ class VisitRunner(
                     if (step == VisitStep.WAIT_LIST && !effect.repeat) rounds++
                     val finished = step == VisitStep.WAIT_LIST && !effect.repeat && limit != null && rounds >= limit
                     mutable.value = state.value.copy(
-                        rounds = rounds, lastStep = step.title, result = effect.message,
+                        rounds = rounds, lastStep = label, result = effect.message,
                         pendingSubmission = driver.pendingSubmission,
-                        step = next, message = "本步完成：${step.title}",
+                        step = next, message = "本步完成：$label",
                     )
                     if (finished) {
                         mutable.value = state.value.copy(
@@ -134,7 +139,11 @@ class VisitRunner(
                     yield()
                 }
             } catch (cancelled: CancellationException) {
-                if (cancelled is TimeoutCancellationException && token == generation) fail(if (state.value.step == VisitStep.WAIT_LIST) "返回待办页超时，请查看；保留保护标记，不会重复提交" else "页面转换或核验超过 30 秒，请查看")
+                if (cancelled is TimeoutCancellationException && token == generation) fail(when {
+                    state.value.step != VisitStep.WAIT_LIST -> "页面转换或核验超过 30 秒，请查看"
+                    driver.debugging -> "返回待办页超时，请检查当前页面"
+                    else -> "返回待办页超时，请查看；保留保护标记，不会重复提交"
+                })
                 else if (token == generation && scope.isActive) fail("当前步骤被取消，已暂停；请查看后继续")
                 else throw cancelled
             } catch (mismatch: VisitMismatch) {
@@ -167,7 +176,8 @@ class VisitRunner(
         while (token == generation && currentCoroutineContext().isActive) {
             val left = remainingSubmissionWait()
             if (left <= stopAtMs) break
-            mutable.value = state.value.copy(status = VisitStatus.WAITING, remainingWaitMs = left, message = "填写完成，等待提交间隔")
+            val message = if (driver.debugging) "已回到待办，等待下一轮" else "填写完成，等待提交间隔"
+            mutable.value = state.value.copy(status = VisitStatus.WAITING, remainingWaitMs = left, message = message)
             if (!waiting) { debug(VisitDebugKind.WAIT, waitMs = left); waiting = true }
             delay(minOf(1_000, left - stopAtMs))
         }
@@ -213,7 +223,8 @@ class VisitRunner(
         if (state.value.active) debug(VisitDebugKind.STOP)
         generation++; worker?.cancel(); worker = null; stepSince = null; initialized = false
         driver.release()
-        mutable.value = VisitState(message = if (driver.pendingSubmission) "已停止；提交后尚未返回待办页，下次从等待返回继续" else "已停止", pendingSubmission = driver.pendingSubmission)
+        mutable.value = VisitState(message = if (driver.pendingSubmission) "已停止；提交后尚未返回待办页，下次从等待返回继续" else "已停止",
+            pendingSubmission = driver.pendingSubmission, debugging = driver.debugging)
     }
     suspend fun clearRuntime(): Boolean {
         val previousWorker = worker
@@ -222,7 +233,7 @@ class VisitRunner(
         val cleared = driver.clearRuntime()
         initialized = false; stepBudget = 30_000; stepSince = null
         mutable.value = VisitState(message = if (cleared) "运行缓存已清理，回到待办列表后可重新开始" else "运行状态清理失败，请重试",
-            pendingSubmission = driver.pendingSubmission)
+            pendingSubmission = driver.pendingSubmission, debugging = driver.debugging)
         return cleared
     }
 }

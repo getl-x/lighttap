@@ -80,19 +80,24 @@ internal class AndroidSubmissionFence(context: Context,
 }
 
 class AndroidVisitDriver internal constructor(
-    private val bridge: VisitUiAccess, private val vision: VisitChoiceVerifier, private val fence: VisitSubmissionFence,
+    private val bridge: VisitUiAccess, private val vision: VisitChoiceVerifier, fence: VisitSubmissionFence,
     private val now: () -> Long,
     private val diagnostics: VisitDiagnostics = VisitDiagnostics.NONE,
     private val housing: HousingVisit? = null,
+    private val debugControls: VisitUiAccess? = null,
     private val prepareUi: suspend () -> Unit = {},
 ) : VisitDriver {
     constructor(service: ClickAccessibilityService, bridge: VisitUiAccess, vision: VisitChoiceVerifier, diagnostics: VisitDiagnostics = VisitDiagnostics.NONE,
                 prepareUi: suspend () -> Unit = {}) : this(
         bridge, vision, AndroidSubmissionFence(service), { SystemClock.elapsedRealtime() }, diagnostics, prepareUi = prepareUi)
     private val contract = VisitContract(bridge.target)
+    private val fence = if (debugControls == null) fence else DebugVisitFence
     private var formIdentity: VisitFormEvidence? = null
     private var lastReturnedRecord: String? = null
     private var returnedToList = false
+    override val debugging get() = debugControls != null
+    private var debugReturning = false
+    private var debugReturnAt: Long? = null
     private var scrolls = 0
     private var opening = false
     private var openingAt: Long? = null
@@ -120,10 +125,12 @@ class AndroidVisitDriver internal constructor(
     private fun evidence(tree: UiTree) = if (housing == null) contract.formEvidence(tree) else housingFormEvidence(tree)
     private fun expectedAddress(tree: UiTree) = if (housing == null) VisitContract.ADDRESS else housingAddress(tree)
     private fun verifyValues(tree: UiTree) = contract.verifyValues(tree, expectedAddress(tree))
-    override val recoveryStep: VisitStep? get() = when { pendingSubmission -> VisitStep.WAIT_LIST; retryOpening -> VisitStep.OPEN_FORM; opening -> VisitStep.WAIT_FORM; else -> null }
+    override val recoveryStep: VisitStep? get() = when { pendingSubmission || debugReturning -> VisitStep.WAIT_LIST; retryOpening -> VisitStep.OPEN_FORM; opening -> VisitStep.WAIT_FORM; else -> null }
     override val pendingSubmission: Boolean get() = fence.hash != null
     override val managesSubmissionTiming = true
-    override fun submissionWaitMs(intervalMs: Long) = fence.submissionWaitMs(intervalMs)
+    override fun submissionWaitMs(intervalMs: Long) = if (debugging)
+        debugReturnAt?.let { (intervalMs - (now() - it).coerceAtLeast(0)).coerceAtLeast(0) } ?: 0L
+        else fence.submissionWaitMs(intervalMs)
     override suspend fun begin() {
         if (otherTaskPending) throw VisitMismatch("请回到原走访任务确认上次提交结果")
         release(); lastConfirmation = null; returnChecks = 0
@@ -135,6 +142,7 @@ class AndroidVisitDriver internal constructor(
         preparedSubmission = null; bridge.discardSubmit()
     }
     override suspend fun prepareSubmission() {
+        if (debugging) return
         invalidatePrepared()
         if (pendingSubmission) throw VisitMismatch("已有未确认提交，禁止再次提交")
         val started = now()
@@ -169,7 +177,8 @@ class AndroidVisitDriver internal constructor(
         // navigation pages before their dedicated transition wait could run.
         when (step) {
             VisitStep.WAIT_LIST -> {
-                if (!pendingSubmission) throw VisitMismatch("缺少提交结果核验标记，不能计数")
+                if (!pendingSubmission && !debugReturning) throw VisitMismatch(
+                    if (debugging) "缺少返回核验标记，不能计数" else "缺少提交结果核验标记，不能计数")
             }
             VisitStep.GAP -> {
                 if (pendingSubmission) throw VisitMismatch("仍有未确认提交，禁止开始下一轮")
@@ -261,10 +270,17 @@ class AndroidVisitDriver internal constructor(
         }
         VisitStep.FILL_DESCRIPTION -> fill("走访描述") { VisitContract.DESCRIPTION }
         VisitStep.VERIFY_FORM -> {
-            val tree = checkedForm(); verifyValues(tree); contract.submit(tree)
-            VisitEffect(message = if (housing == null) "记录、两字段及正常状态均一致；尚未提交" else "两字段已核验；尚未提交")
+            val tree = checkedForm(); verifyValues(tree)
+            if (debugging) {
+                debugVisitBackButton(tree)
+                VisitEffect(message = "表单及左上角返回按钮已核验")
+            } else {
+                contract.submit(tree)
+                VisitEffect(message = if (housing == null) "记录、两字段及正常状态均一致；尚未提交" else "两字段已核验；尚未提交")
+            }
         }
         VisitStep.SUBMIT -> {
+            if (debugControls != null) return leaveDebugForm(debugControls)
             if (submissionWaitMs(MIN_SUBMISSION_INTERVAL_MS) > 0) throw VisitMismatch("距上次提交不足 61 秒，请等待后继续")
             val tree = submissionTree(); verifyValues(tree)
             if (pendingSubmission) throw VisitMismatch("已有未确认提交，禁止再次提交")
@@ -304,6 +320,14 @@ class AndroidVisitDriver internal constructor(
         }
         VisitStep.WAIT_LIST -> {
             val at = waitForList()
+            if (debugging) {
+                debugReturning = false
+                debugReturnAt = at
+                returnedToList = true
+                formIdentity = null
+                diagnostics.record(VisitDebugEvent(VisitDebugKind.RETURN_CONFIRMED, step = step, pending = false, ok = true))
+                return VisitEffect(message = "已返回待办，调试轮次已确认")
+            }
             val returnedRecord = fence.hash?.takeIf { it.startsWith("record:") }
             if (!fence.confirmSubmission(at)) throw VisitMismatch("提交确认计时保存失败，保留保护标记")
             if (!fence.clear()) throw VisitMismatch("提交已核对，但保护标记未能清除；保持暂停")
@@ -316,6 +340,22 @@ class AndroidVisitDriver internal constructor(
         }
         VisitStep.GAP -> VisitEffect()
         }
+    }
+
+    private suspend fun leaveDebugForm(controls: VisitUiAccess): VisitEffect {
+        val tree = checkedForm()
+        verifyValues(tree)
+        val back = debugVisitBackButton(tree)
+        returnedToList = false
+        returnChecks = 0
+        debugReturning = true
+        try {
+            controls.perform(tree, back, AccessibilityNodeInfo.ACTION_CLICK)
+        } catch (e: VisitPreActionMismatch) {
+            debugReturning = false
+            throw e
+        }
+        return VisitEffect(message = "已点击左上角返回，等待核对待办页")
     }
     private suspend fun verifyNormal(tree: UiTree): UiTree {
         var current = tree
@@ -454,7 +494,7 @@ class AndroidVisitDriver internal constructor(
     }
 
     private suspend fun waitForList(): Long {
-        if (fence.hash == null) throw VisitMismatch("缺少提交保护标记")
+        if (fence.hash == null && !debugReturning) throw VisitMismatch("缺少提交保护标记")
         if (otherTaskPending) throw VisitMismatch("请回到原走访任务确认上次提交结果")
         while (true) {
             val started = now()
@@ -464,7 +504,7 @@ class AndroidVisitDriver internal constructor(
             // FIND_LIST independently checks whether the rows have finished publishing.
             val ready = tree != null && !contract.loading(tree) && (emptyPendingList(tree) || hasVisitButtons(tree))
             diagnostics.record(VisitDebugEvent(VisitDebugKind.RETURN_CHECK, step = VisitStep.WAIT_LIST, attempt = returnChecks,
-                pending = true, durationMs = now() - started, normal = ready, ok = ready,
+                pending = !debugging, durationMs = now() - started, normal = ready, ok = ready,
                 reason = if (ready) null else VISIT_BUTTONS_MISSING))
             if (ready) return fence.pendingAnchorMs ?: now()
             delay((1_000 - (now() - started)).coerceAtLeast(80))
@@ -502,7 +542,11 @@ class AndroidVisitDriver internal constructor(
         if (pendingListEmpty(tree)) return "待办为空；未点击"
         return "走访记录和走访按钮可读；未点击"
     }
-    override fun release() { invalidatePrepared(); formIdentity = null; lastReturnedRecord = null; returnedToList = false; scrolls = 0; opening = false; openingAt = null; retryOpening = false }
+    override fun release() {
+        invalidatePrepared(); formIdentity = null; lastReturnedRecord = null; returnedToList = false
+        debugReturning = false; debugReturnAt = null
+        scrolls = 0; opening = false; openingAt = null; retryOpening = false
+    }
     override suspend fun clearRuntime(): Boolean {
         if (otherTaskPending) return false
         release(); lastConfirmation = null; returnChecks = 0

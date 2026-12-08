@@ -151,7 +151,7 @@ internal fun DashboardHeader(serviceReady: Boolean, onBack: (() -> Unit)?, onBra
 }
 
 @Composable
-internal fun DashboardNavigation(page: DashboardPage, unlocked: Boolean, navigate: (DashboardPage) -> Unit) {
+internal fun DashboardNavigation(page: DashboardPage, unlocked: Boolean, navigate: (DashboardPage) -> Unit, debugging: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     Surface(color = colors.surface) {
         Column(Modifier.fillMaxWidth()) {
@@ -159,7 +159,8 @@ internal fun DashboardNavigation(page: DashboardPage, unlocked: Boolean, navigat
             Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp).selectableGroup()) {
                 DashboardDestination("工作台", DashboardGlyph.HOME, DashboardPage.HOME, page, navigate, Modifier.weight(1f))
                 DashboardDestination("方案", DashboardGlyph.LIST, DashboardPage.PLANS, page, navigate, Modifier.weight(1f))
-                if (unlocked) DashboardDestination("专用", DashboardGlyph.CASE, DashboardPage.SPECIAL, page, navigate, Modifier.weight(1f))
+                if (unlocked) DashboardDestination(if (debugging) "调试" else "专用",
+                    DashboardGlyph.CASE, DashboardPage.SPECIAL, page, navigate, Modifier.weight(1f))
                 DashboardDestination("设置", DashboardGlyph.SETTINGS, DashboardPage.SETTINGS, page, navigate, Modifier.weight(1f))
             }
         }

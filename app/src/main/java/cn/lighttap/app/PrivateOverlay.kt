@@ -48,11 +48,13 @@ class PrivateOverlay(private val service: ClickAccessibilityService, private val
         val waiting = state.status == VisitStatus.WAITING && state.remainingWaitMs > 0
         val showRounds = mode == VisitExecution.FORMAL || state.rounds > 0
         val recognition = controller.recognitionTitle
-        ui.rounds.text = if (showRounds) "${state.rounds} 轮成功" else recognition
+        val debugging = controller.debugging
+        val roundsLabel = if (debugging) "调试轮" else "轮成功"
+        ui.rounds.text = if (showRounds) "${state.rounds} $roundsLabel" else recognition
         val phase = if (probing) "只读检查" else when (state.status) {
             VisitStatus.IDLE -> "待开始"
             VisitStatus.RUNNING -> "运行中"
-            VisitStatus.WAITING -> "等待提交"
+            VisitStatus.WAITING -> if (debugging) "等待下一轮" else "等待提交"
             VisitStatus.CHECKPOINT -> "待核验"
             VisitStatus.PAUSED -> "已暂停"
             VisitStatus.ERROR -> "需要处理"
@@ -68,12 +70,12 @@ class PrivateOverlay(private val service: ClickAccessibilityService, private val
         })
         ui.headline.text = when {
             probing -> "正在检查待办"
-            waiting -> "距可提交 ${countdown(state.remainingWaitMs)}"
+            waiting -> "${if (debugging) "距下一轮" else "距可提交"} ${countdown(state.remainingWaitMs)}"
             state.status == VisitStatus.FINISH_CONFIRM -> "确认测试结果"
             state.status == VisitStatus.COMPLETED -> "本次任务已完成"
-            !compact && !state.active -> "首步 · ${state.step.title}"
-            !compact -> "下一步 · ${state.step.title}"
-            else -> state.step.title
+            !compact && !state.active -> "首步 · ${state.step.label(debugging)}"
+            !compact -> "下一步 · ${state.step.label(debugging)}"
+            else -> state.step.label(debugging)
         }
         ui.message.text = state.message
         ui.stepDetails?.apply {
@@ -83,8 +85,12 @@ class PrivateOverlay(private val service: ClickAccessibilityService, private val
             } else buildString {
                 append("上一步 · ").append(state.lastStep)
                 if (state.result.isNotBlank()) append("\n结果 · ").append(state.result)
-                val expected = if (controller.housingArmed && state.step == VisitStep.VERIFY_FORM) "检查地址和走访描述已核验"
-                    else state.step.expected
+                val expected = when {
+                    debugging && state.step == VisitStep.SUBMIT -> "点击蓝色标题栏左上角返回"
+                    debugging && state.step == VisitStep.VERIFY_FORM -> "核验表单和左上角返回按钮"
+                    controller.housingArmed && state.step == VisitStep.VERIFY_FORM -> "检查地址和走访描述已核验"
+                    else -> state.step.expected
+                }
                 append("\n预期 · ").append(expected)
             }
         }
@@ -128,7 +134,12 @@ class PrivateOverlay(private val service: ClickAccessibilityService, private val
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(4), dp(5), dp(4), dp(8))
         }
-        val modeTitle = if (mode == VisitExecution.FORMAL) "正式运行" else "逐步运行"
+        val modeTitle = when {
+            controller.debugging && mode == VisitExecution.FORMAL -> "自动调试"
+            controller.debugging -> "逐步调试"
+            mode == VisitExecution.FORMAL -> "正式运行"
+            else -> "逐步运行"
+        }
         val title = if (controller.housingArmed) "房屋走访 · $modeTitle" else modeTitle
         handle.addView(text(title, 14, bold = true),
             LinearLayout.LayoutParams(0, -2, 1f))

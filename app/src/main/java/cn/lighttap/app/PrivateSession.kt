@@ -5,22 +5,43 @@ import java.util.Base64
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+internal enum class VisitAccess { FORMAL, DEBUG }
 
 class PrivateSession {
     val unlocked = MutableStateFlow(false)
+    private val mutableAccess = MutableStateFlow<VisitAccess?>(null)
+    internal val access = mutableAccess.asStateFlow()
     var taskId: Int? = null
         private set
     fun attachTask(id: Int, recreation: Boolean) {
         if (!recreation || taskId != id) lock()
         taskId = id
     }
-    fun unlock() { unlocked.value = true }
+    fun unlock() = unlock(VisitAccess.FORMAL)
+    internal fun unlock(access: VisitAccess) {
+        mutableAccess.value = access
+        unlocked.value = true
+    }
     fun lock() {
         unlocked.value = false
+        mutableAccess.value = null
         taskId = null
     }
 }
 object AccessVerifier {
+    internal fun role(
+        candidate: CharArray, regularSalt: String, regularDigest: String, debugSalt: String, debugDigest: String,
+    ): VisitAccess? = try {
+        when {
+            debugSalt.isNotEmpty() && debugDigest.isNotEmpty() && verify(candidate.copyOf(), debugSalt, debugDigest) ->
+                VisitAccess.DEBUG
+            verify(candidate.copyOf(), regularSalt, regularDigest) -> VisitAccess.FORMAL
+            else -> null
+        }
+    } finally { candidate.fill('\u0000') }
+
     fun verify(candidate: CharArray, salt64: String, digest64: String): Boolean {
         return try {
             val spec = PBEKeySpec(candidate, Base64.getDecoder().decode(salt64), 120_000, 256)

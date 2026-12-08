@@ -100,6 +100,65 @@ class DeviceHousingVisitTest {
         "SCREEN_BRIGHT_WAKE_LOCK" in it && VISIT_SCREEN_LOCK_TAG in it
     }
 
+    @Test fun debugHousingReturnsAndRunsASecondRoundAfterCountdown() = runBlocking {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        assumeTrue(InstrumentationRegistry.getArguments().getString("verifyDebugHousing") == "true")
+        val app = inst.targetContext.appModel
+        if (app.service.value == null) reconnectDeviceClickService(inst)
+        val service = withTimeout(10_000) { app.service.first { it != null } }!!
+        val model = app.privateModel
+        val native = AndroidUiBridge(service, PrivateModel.TARGET, visitButton = ::housingVisitButton) { null }
+        val prefs = service.getSharedPreferences("operation_fence", android.content.Context.MODE_PRIVATE)
+        val formalState = prefs.all
+        val original = withContext(Dispatchers.Main) {
+            model.unlock(VisitAccess.DEBUG)
+            model.settings.value
+        }
+        try {
+            withContext(Dispatchers.Main) {
+                model.edit { it.copy(mode = VisitRunMode.COUNT, countText = "2", waitText = "61", recognition = VisitRecognition.CONTROLS) }
+            }
+            withTimeout(5_000) { model.saving.first { !it } }
+            withContext(Dispatchers.Main) {
+                checkNotNull(model.controller).apply {
+                    assertTrue(debugging)
+                    arm(VisitExecution.FORMAL, housing = true)
+                    toggle()
+                }
+            }
+            val waiting = withTimeout(30_000) {
+                model.housingState.first { it.status in setOf(VisitStatus.WAITING, VisitStatus.PAUSED, VisitStatus.ERROR) }
+            }
+            assertEquals("${waiting.step} ${waiting.message}", VisitStatus.WAITING, waiting.status)
+            assertEquals(VisitStep.GAP, waiting.step)
+            assertEquals(1L, waiting.rounds)
+            assertTrue(waiting.remainingWaitMs in 59_000..61_000)
+            assertTrue(housingPendingPage(VisitObservation(capture = native::capture).read()))
+            assertEquals(formalState, prefs.all)
+            inst.sendStatus(2, Bundle().apply {
+                putBoolean("blue_back_returned_to_pending", true)
+                putLong("debug_countdown_ms", waiting.remainingWaitMs)
+            })
+            val started = SystemClock.elapsedRealtime()
+            val end = withTimeout(95_000) {
+                model.housingState.first { it.status in setOf(VisitStatus.COMPLETED, VisitStatus.PAUSED, VisitStatus.ERROR) }
+            }
+            assertEquals("${end.step} ${end.message}", VisitStatus.COMPLETED, end.status)
+            assertEquals(2L, end.rounds)
+            assertTrue(SystemClock.elapsedRealtime() - started >= 57_000)
+            assertTrue(housingPendingPage(VisitObservation(capture = native::capture).read()))
+            assertEquals(formalState, prefs.all)
+            inst.sendStatus(2, Bundle().apply { putLong("completed_debug_rounds", end.rounds) })
+        } finally {
+            withContext(Dispatchers.Main) {
+                model.clearTask()
+                model.edit { original }
+                model.connect(service)
+            }
+            withTimeout(5_000) { model.saving.first { !it } }
+        }
+    }
+
     @Test fun handlesBannerManualTouchAndLockWhileWaiting() = runBlocking {
         val inst = InstrumentationRegistry.getInstrumentation()
         assumeTrue(InstrumentationRegistry.getArguments().getString("verifyVisitInterruptions") == "true")

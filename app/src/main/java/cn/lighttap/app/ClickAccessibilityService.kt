@@ -69,8 +69,8 @@ class ClickAccessibilityService : AccessibilityService() {
         // Keep Android's batched prefetch. AndroidUiBridge invalidates it between
         // snapshots, instead of forcing a Binder round trip for every child.
         if (Build.VERSION.SDK_INT >= 33) setCacheEnabled(true)
-        model.service.value = this
         model.privateModel.connect(this)
+        model.service.value = this
         updateScreen()
         val filter = IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SHUTDOWN) }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, RECEIVER_NOT_EXPORTED) else @Suppress("DEPRECATION") registerReceiver(receiver, filter)

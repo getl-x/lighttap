@@ -7,9 +7,10 @@ enum class VisitRecognition(val title: String, val confirmationKey: String) {
 }
 data class VisitSettings(val targetPackage: String = "", val mode: VisitRunMode = VisitRunMode.ONCE, val countText: String = "1", val waitText: String = DEFAULT_SUBMISSION_INTERVAL_SECONDS,
                          val recognition: VisitRecognition = VisitRecognition.CONTROLS) {
-    fun error(): String? = when {
+    fun error(debugging: Boolean = false): String? = when {
         targetPackage.isBlank() -> "请先绑定目标应用"
-        !waitText.matches(Regex("[0-9]{1,5}")) || waitText.toLongOrNull() !in 61L..86_400L -> "提交间隔须为 61～86400 的整数秒"
+        !waitText.matches(Regex("[0-9]{1,5}")) || waitText.toLongOrNull() !in 61L..86_400L ->
+            if (debugging) "调试间隔须为 61～86400 的整数秒" else "提交间隔须为 61～86400 的整数秒"
         mode == VisitRunMode.COUNT && (!countText.matches(Regex("[0-9]{1,7}")) || countText.toLongOrNull() !in 1L..1_000_000L) -> "轮数须为 1～1000000 的整数"
         else -> null
     }
@@ -29,6 +30,12 @@ enum class VisitStep(val title: String, val expected: String) {
     GAP("开始下一轮", "重新寻找走访按钮"),
 }
 enum class VisitStatus { IDLE, RUNNING, WAITING, CHECKPOINT, PAUSED, ERROR, FINISH_CONFIRM, COMPLETED }
+internal fun VisitStep.label(debugging: Boolean): String = when {
+    debugging && this == VisitStep.VERIFY_FORM -> "返回前核验"
+    debugging && this == VisitStep.SUBMIT -> "点击左上角返回"
+    else -> title
+}
+
 data class VisitState(
     val status: VisitStatus = VisitStatus.IDLE,
     val execution: VisitExecution = VisitExecution.STEP_TEST,
@@ -39,10 +46,11 @@ data class VisitState(
     val result: String = "",
     val message: String = "回到待办页后开始",
     val pendingSubmission: Boolean = false,
+    val debugging: Boolean = false,
 ) {
     val active get() = status in setOf(VisitStatus.RUNNING, VisitStatus.WAITING, VisitStatus.CHECKPOINT, VisitStatus.PAUSED, VisitStatus.ERROR, VisitStatus.FINISH_CONFIRM)
     val busy get() = status == VisitStatus.RUNNING || status == VisitStatus.WAITING
-    val nextLabel get() = if (step == VisitStep.SUBMIT) "继续：提交一次" else "继续下一步"
+    val nextLabel get() = if (step == VisitStep.SUBMIT) "继续：${step.label(debugging)}" else "继续下一步"
 }
 open class VisitMismatch(val reason: String) : Exception(reason)
 /** A read was interrupted by WebView/window publication; no action has been sent. */
@@ -55,6 +63,7 @@ class VisitChoiceUncertain : VisitMismatch("选中样式不匹配或被遮挡，
 data class VisitEffect(val repeat: Boolean = false, val message: String = "已核验", val emptyList: Boolean = false)
 interface VisitDriver {
     val pendingSubmission: Boolean
+    val debugging: Boolean get() = false
     val recoveryStep: VisitStep? get() = if (pendingSubmission) VisitStep.WAIT_LIST else null
     fun submissionWaitMs(intervalMs: Long): Long = 0
     val managesSubmissionTiming: Boolean get() = false

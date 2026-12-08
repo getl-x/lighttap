@@ -30,4 +30,18 @@ class PrivateSessionTest {
         assertTrue(password.all { it == '\u0000' })
         assertFalse(AccessVerifier.verify("wrong".toCharArray(), Base64.getEncoder().encodeToString(salt), Base64.getEncoder().encodeToString(digest)))
     }
+    @Test fun sharedEntryRoutesEachPasswordToItsOwnRole() {
+        val salt = ByteArray(24) { it.toByte() }
+        val encodedSalt = Base64.getEncoder().encodeToString(salt)
+        fun digest(value: String) = Base64.getEncoder().encodeToString(
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(PBEKeySpec(value.toCharArray(), salt, 120_000, 256)).encoded,
+        )
+        val formal = digest("fixture-formal")
+        val debug = digest("fixture-debug")
+        val password = "fixture-debug".toCharArray()
+        assertEquals(VisitAccess.DEBUG, AccessVerifier.role(password, encodedSalt, formal, encodedSalt, debug))
+        assertTrue(password.all { it == '\u0000' })
+        assertEquals(VisitAccess.FORMAL, AccessVerifier.role("fixture-formal".toCharArray(), encodedSalt, formal, encodedSalt, debug))
+        assertNull(AccessVerifier.role("fixture-debug".toCharArray(), encodedSalt, formal, "", ""))
+    }
 }

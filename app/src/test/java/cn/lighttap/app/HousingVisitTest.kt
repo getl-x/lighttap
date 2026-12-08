@@ -40,9 +40,17 @@ class HousingVisitTest {
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    @Test fun formalHousingUsesConfiguredRoundsAndWaitsBetweenSubmissions() = runTest {
+    @Test fun formalHousingUsesConfiguredRoundsAndWaitsBetweenSubmissions() = verifyHousingRounds(debugging = false)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun debugHousingReturnsToTheSameRecordAndCountsDownBeforeReopening() = verifyHousingRounds(debugging = true)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun verifyHousingRounds(debugging: Boolean) = runTest {
         val now = { testScheduler.currentTime }
         val submissions = mutableListOf<Pair<Long, String>>()
+        val returns = mutableListOf<Long>()
+        val openings = mutableListOf<Long>()
         var onForm = false
         var checkAddress = ""
         var description = ""
@@ -57,7 +65,12 @@ class HousingVisitTest {
             override suspend fun capture(): UiTree = if (onForm) {
                 val header = form("住所地址", if (submissions.isEmpty()) "" else address).nodes
                 UiTree(target, 1, header + listOf(
-                    UiNode("r/title", text = "新增"), UiNode("r/history", text = "走访记录"),
+                    UiNode("r/header", bounds = UiBox(0, 192, 720, 275)),
+                    UiNode("r/header/title", text = "新增", bounds = UiBox(328, 212, 391, 253)),
+                    UiNode("r/header/back", clickable = true, bounds = UiBox(0, 192, 90, 275)),
+                    UiNode("r/header/back/icon", text = "\ue668", bounds = UiBox(25, 217, 56, 248)),
+                    UiNode("r/toolbar/back", description = "返回", clickable = true, bounds = UiBox(0, 96, 82, 178)),
+                    UiNode("r/history", text = "走访记录"),
                     UiNode("r/address"), UiNode("r/address/0", text = "检查地址"),
                     UiNode("r/address/1", text = checkAddress, editable = true),
                     UiNode("r/description"), UiNode("r/description/0", text = "走访描述"),
@@ -74,6 +87,7 @@ class HousingVisitTest {
             }
             override suspend fun openVisit(tree: UiTree, node: UiNode) {
                 assertEquals("走访", node.text)
+                openings += now()
                 checkAddress = ""
                 description = ""
                 onForm = true
@@ -89,9 +103,17 @@ class HousingVisitTest {
                         description = checkNotNull(value)
                     }
                     "r/submit" -> {
+                        assertTrue("Debug may never click submit", !debugging)
                         assertEquals(AccessibilityNodeInfo.ACTION_CLICK, action)
                         assertEquals(VisitContract.DESCRIPTION, description)
                         submissions += now() to checkAddress
+                        onForm = false
+                    }
+                    "r/header/back" -> {
+                        assertTrue(debugging)
+                        assertEquals(AccessibilityNodeInfo.ACTION_CLICK, action)
+                        assertEquals(VisitContract.DESCRIPTION, description)
+                        returns += now()
                         onForm = false
                     }
                     else -> error("Unexpected form action")
@@ -99,10 +121,11 @@ class HousingVisitTest {
             }
         }
         val fence = object : VisitSubmissionFence {
-            override var hash: String? = null
-            override var target: String? = null
+            override var hash: String? = if (debugging) "existing-formal-fence" else null
+            override var target: String? = if (debugging) ui.target else null
             var confirmedAt: Long? = null
             override fun mark(hash: String, target: String): Boolean {
+                assertTrue("Debug must not call the formal fence", !debugging)
                 assertEquals("${ui.target}:housing", target)
                 this.hash = hash
                 this.target = target
@@ -114,16 +137,24 @@ class HousingVisitTest {
         }
         val surface = VisitSurfaceGuard()
         val housing = HousingVisit(ui, surface, { _, _ -> error("The fixture fits without scrolling") })
-        val driver = AndroidVisitDriver(ui, VisitChoiceVerifier { _, _ -> error("Unexpected population validation") }, fence, now, housing = housing)
+        val driver = AndroidVisitDriver(ui, VisitChoiceVerifier { _, _ -> error("Unexpected population validation") }, fence, now,
+            housing = housing, debugControls = ui.takeIf { debugging })
         val runner = VisitRunner(this, driver, now)
         runner.start(VisitSettings(targetPackage = ui.target, mode = VisitRunMode.COUNT, countText = "2"), VisitExecution.FORMAL)
         advanceUntilIdle()
         assertEquals(runner.state.value.message, VisitStatus.COMPLETED, runner.state.value.status)
         assertEquals(2L, runner.state.value.rounds)
         assertEquals(2, listReads)
-        assertEquals(listOf(VisitContract.ADDRESS, address), submissions.map { it.second })
-        assertTrue(submissions[1].first - submissions[0].first >= MIN_SUBMISSION_INTERVAL_MS)
-        assertNull(fence.hash)
+        if (debugging) {
+            assertTrue(submissions.isEmpty())
+            assertEquals(2, returns.size)
+            assertTrue(openings[1] - returns[0] >= MIN_SUBMISSION_INTERVAL_MS)
+            assertEquals("existing-formal-fence", fence.hash)
+        } else {
+            assertEquals(listOf(VisitContract.ADDRESS, address), submissions.map { it.second })
+            assertTrue(submissions[1].first - submissions[0].first >= MIN_SUBMISSION_INTERVAL_MS)
+            assertNull(fence.hash)
+        }
     }
 
     private fun form(vararg row: String): UiTree {

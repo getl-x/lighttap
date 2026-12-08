@@ -10,8 +10,12 @@ val privateOptions = Properties().apply {
 }
 val accessSalt = System.getenv("BUILD_ACCESS_SALT") ?: privateOptions.getProperty("accessSalt")
 val accessDigest = System.getenv("BUILD_ACCESS_DIGEST") ?: privateOptions.getProperty("accessDigest")
+val debugAccessSalt = System.getenv("BUILD_DEBUG_ACCESS_SALT") ?: privateOptions.getProperty("debugAccessSalt").orEmpty()
+val debugAccessDigest = System.getenv("BUILD_DEBUG_ACCESS_DIGEST") ?: privateOptions.getProperty("debugAccessDigest").orEmpty()
 require(!accessSalt.isNullOrBlank() && !accessDigest.isNullOrBlank()) { "Required build inputs are not configured" }
 require(accessSalt.matches(Regex("[A-Za-z0-9+/=]+")) && accessDigest.matches(Regex("[A-Za-z0-9+/=]+"))) { "Invalid build input encoding" }
+require(debugAccessSalt.isEmpty() == debugAccessDigest.isEmpty() &&
+    listOf(debugAccessSalt, debugAccessDigest).all { it.matches(Regex("[A-Za-z0-9+/=]*")) }) { "Invalid debug access build inputs" }
 val releaseStore = signingValue("storeFile", "SIGNING_STORE_FILE")
 val testVersion = providers.gradleProperty("lighttapTestVersion").orNull
 val previewVersion = providers.gradleProperty("lighttapPreviewVersion").orNull
@@ -22,7 +26,7 @@ if (previewVersion != null) {
 android {
     namespace = "cn.lighttap.app"
     compileSdk = 36
-    defaultConfig { applicationId = "cn.lighttap.app"; minSdk = 26; targetSdk = 36; versionCode = 42; versionName = "1.2.27"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+    defaultConfig { applicationId = "cn.lighttap.app"; minSdk = 26; targetSdk = 36; versionCode = 43; versionName = "1.2.28"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
     signingConfigs {
         if (releaseStore != null) create("personal") {
             storeFile = rootProject.file(releaseStore)
@@ -55,6 +59,8 @@ android {
     defaultConfig {
         buildConfigField("String", "ACCESS_SALT", "\"${accessSalt}\"")
         buildConfigField("String", "ACCESS_DIGEST", "\"${accessDigest}\"")
+        buildConfigField("String", "DEBUG_ACCESS_SALT", "\"${debugAccessSalt}\"")
+        buildConfigField("String", "DEBUG_ACCESS_DIGEST", "\"${debugAccessDigest}\"")
     }
     testOptions { unitTests.isReturnDefaultValues = true }
     testBuildType = "release"

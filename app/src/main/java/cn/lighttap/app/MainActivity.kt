@@ -122,12 +122,14 @@ class MainActivity : ComponentActivity() {
                             password = ""
                             scope.launch {
                                 val accepted = withContext(Dispatchers.Default) {
-                                    runCatching { AccessVerifier.verify(candidate, BuildConfig.ACCESS_SALT, BuildConfig.ACCESS_DIGEST) }
-                                        .getOrDefault(false)
+                                    runCatching {
+                                        AccessVerifier.role(candidate, BuildConfig.ACCESS_SALT, BuildConfig.ACCESS_DIGEST,
+                                            BuildConfig.DEBUG_ACCESS_SALT, BuildConfig.DEBUG_ACCESS_DIGEST)
+                                    }.getOrNull()
                                 }
                                 verifying = false
-                                if (accepted) {
-                                    session.unlock()
+                                if (accepted != null) {
+                                    appModel.privateModel.unlock(accepted)
                                     page = DashboardPage.SPECIAL
                                     prompt = false
                                 } else error = true
@@ -156,6 +158,7 @@ private fun Dashboard(
     val storageWritable by model.storageWritable.collectAsStateWithLifecycle()
     val storageMessage by model.storageMessage.collectAsStateWithLifecycle()
     val visible by model.overlayVisible.collectAsStateWithLifecycle()
+    val visitAccess by model.privateModel.session.access.collectAsStateWithLifecycle()
     val editable = loaded && storageWritable && runtime.status != RunStatus.RUNNING
     val mismatch = config.points.isNotEmpty() && screen != null && config.screen != screen
     val pages = rememberSaveableStateHolder()
@@ -169,7 +172,7 @@ private fun Dashboard(
         topBar = {
             DashboardHeader(service != null, onBack = if (page != page.root) ({ navigate(page.root) }) else null, onBrandTap = titleTap)
         },
-        bottomBar = { DashboardNavigation(page, unlocked, navigate) },
+        bottomBar = { DashboardNavigation(page, unlocked, navigate, debugging = visitAccess == VisitAccess.DEBUG) },
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
     ) { insets ->
         pages.SaveableStateProvider(page.name) {
