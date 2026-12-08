@@ -37,8 +37,10 @@ internal class VisitForegroundGate(
     private val now: () -> Long,
     private val read: suspend () -> VisitForeground,
 ) {
-    constructor(service: AccessibilityService, target: String) : this(
-        SystemClock::elapsedRealtime, { withContext(Dispatchers.IO) { focusedVisitApplication(service, target) } },
+    constructor(service: AccessibilityService, target: String, handleSystemPrompt: suspend () -> Boolean = { false }) : this(
+        SystemClock::elapsedRealtime, { withContext(Dispatchers.IO) {
+            if (handleSystemPrompt()) VisitForeground.UNKNOWN else focusedVisitApplication(service, target)
+        } },
     )
 
     private val checking = Mutex()

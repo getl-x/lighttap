@@ -225,7 +225,15 @@ class PrivateController internal constructor(
             covered
         }
     }, restore = { withContext(Dispatchers.Main.immediate) { overlay.suppress(false); workReminder.suppress(false) } })
-    private val foreground = VisitForegroundGate(service, PrivateModel.TARGET)
+    private val keepEnabledCount = java.util.concurrent.atomic.AtomicInteger()
+    internal val colorOsPromptsKeptEnabled get() = keepEnabledCount.get()
+    private val colorOsPrompt = ColorOsVisitPrompt(service, PrivateModel.TARGET) {
+        keepEnabledCount.incrementAndGet()
+        model.debugLog.record(VisitDebugEvent(VisitDebugKind.COLOROS_KEEP_ENABLED, ok = true))
+    }
+    private val foreground = VisitForegroundGate(service, PrivateModel.TARGET) {
+        colorOsPrompt.handle { activeState.value.busy && model.session.access.value == access }
+    }
     private val nativeBridge = AndroidUiBridge(service, PrivateModel.TARGET, optimizeListNavigation = true,
         foreground = foreground) { overlay.bounds() }
     private val ocr = AndroidImageRecognition(service)
