@@ -54,7 +54,7 @@ class PrivateOverlay(private val service: ClickAccessibilityService, private val
         val phase = if (probing) "只读检查" else when (state.status) {
             VisitStatus.IDLE -> "待开始"
             VisitStatus.RUNNING -> "运行中"
-            VisitStatus.WAITING -> if (debugging) "等待下一轮" else "等待提交"
+            VisitStatus.WAITING -> if (debugging) "等待返回" else "等待提交"
             VisitStatus.CHECKPOINT -> "待核验"
             VisitStatus.PAUSED -> "已暂停"
             VisitStatus.ERROR -> "需要处理"
@@ -70,7 +70,7 @@ class PrivateOverlay(private val service: ClickAccessibilityService, private val
         })
         ui.headline.text = when {
             probing -> "正在检查待办"
-            waiting -> "${if (debugging) "距下一轮" else "距可提交"} ${countdown(state.remainingWaitMs)}"
+            waiting -> "${if (debugging) "距返回" else "距可提交"} ${countdown(state.remainingWaitMs)}"
             state.status == VisitStatus.FINISH_CONFIRM -> "确认测试结果"
             state.status == VisitStatus.COMPLETED -> "本次任务已完成"
             !compact && !state.active -> "首步 · ${state.step.label(debugging)}"

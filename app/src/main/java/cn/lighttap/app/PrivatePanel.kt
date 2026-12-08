@@ -114,7 +114,7 @@ internal fun PrivatePanel(model: AppModel, page: DashboardPage, navigate: (Dashb
                 if (state.active) {
                     if (state.pendingSubmission) Text("正在等待返回待办页，期间不会再次提交。", color = colors.tertiary)
                     if (state.status == VisitStatus.WAITING && state.remainingWaitMs > 0) {
-                        val waitLabel = if (debugging) "距下一轮" else "提交间隔剩余"
+                        val waitLabel = if (debugging) "距返回" else "提交间隔剩余"
                         Text("$waitLabel ${countdown(state.remainingWaitMs)}", style = MaterialTheme.typography.titleMedium)
                     }
                     Text("下一步：${state.step.label(debugging)}", color = colors.onSurfaceVariant)
@@ -265,7 +265,7 @@ private fun VisitParameters(local: PrivateModel, settings: VisitSettings, task: 
         )
         OutlinedTextField(
             value = settings.waitText, onValueChange = { value -> local.edit { it.copy(waitText = value) } },
-            label = { Text(if (debugging) "返回待办后等待（秒）" else "两次提交最小间隔（秒）") }, enabled = editable, singleLine = true,
+            label = { Text(if (debugging) "两次返回最小间隔（秒）" else "两次提交最小间隔（秒）") }, enabled = editable, singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(),
             supportingText = { Text(if (debugging) "范围 61～86400 秒。确认回到待办后开始计时。"
                 else "范围 61～86400 秒。填写和核验计入间隔。") }, isError = settings.error(debugging) != null,

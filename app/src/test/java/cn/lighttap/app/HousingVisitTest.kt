@@ -2,7 +2,9 @@ package cn.lighttap.app
 
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -43,7 +45,7 @@ class HousingVisitTest {
     @Test fun formalHousingUsesConfiguredRoundsAndWaitsBetweenSubmissions() = verifyHousingRounds(debugging = false)
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    @Test fun debugHousingReturnsToTheSameRecordAndCountsDownBeforeReopening() = verifyHousingRounds(debugging = true)
+    @Test fun debugHousingFillsTheNextFormBeforeCountingDownToReturn() = verifyHousingRounds(debugging = true)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun verifyHousingRounds(debugging: Boolean) = runTest {
@@ -141,6 +143,18 @@ class HousingVisitTest {
             addressVisit = housing, debugControls = ui.takeIf { debugging })
         val runner = VisitRunner(this, driver, now)
         runner.start(VisitSettings(targetPackage = ui.target, mode = VisitRunMode.COUNT, countText = "2"), VisitExecution.FORMAL)
+        advanceTimeBy(10_000)
+        runCurrent()
+        val waiting = runner.state.value
+        assertEquals(waiting.message, VisitStatus.WAITING, waiting.status)
+        assertEquals(VisitStep.SUBMIT, waiting.step)
+        assertEquals(1L, waiting.rounds)
+        assertEquals(2, openings.size)
+        assertTrue(onForm)
+        assertTrue(checkAddress.isNotBlank())
+        assertEquals(VisitContract.DESCRIPTION, description)
+        assertTrue(waiting.remainingWaitMs in 1 until MIN_SUBMISSION_INTERVAL_MS)
+        assertEquals(1, if (debugging) returns.size else submissions.size)
         advanceUntilIdle()
         assertEquals(runner.state.value.message, VisitStatus.COMPLETED, runner.state.value.status)
         assertEquals(2L, runner.state.value.rounds)
@@ -148,7 +162,8 @@ class HousingVisitTest {
         if (debugging) {
             assertTrue(submissions.isEmpty())
             assertEquals(2, returns.size)
-            assertTrue(openings[1] - returns[0] >= MIN_SUBMISSION_INTERVAL_MS)
+            assertTrue(openings[1] - returns[0] < MIN_SUBMISSION_INTERVAL_MS)
+            assertTrue(returns[1] - returns[0] >= MIN_SUBMISSION_INTERVAL_MS)
             assertEquals("existing-formal-fence", fence.hash)
         } else {
             assertEquals(listOf(VisitContract.ADDRESS, address), submissions.map { it.second })

@@ -101,15 +101,30 @@ class DeviceHousingVisitTest {
     }
 
     @Test fun debugHousingRepeatsAfterCountdown() = runBlocking {
-        val inst = InstrumentationRegistry.getInstrumentation()
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("verifyDebugHousing") == "true")
-        val rounds = (args.getString("debugHousingRounds") ?: "2").toInt().also { require(it in 2..20) }
+        verifyDebugRounds(VisitTask.HOUSING, (args.getString("debugHousingRounds") ?: "2").toInt())
+    }
+
+    @Test fun debugVisitTaskRepeatsAfterCountdown() = runBlocking {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("verifyVisitDebugRounds") == "true")
+        val task = VisitTask.entries.single { it.id == args.getString("visitDebugTask") }
+        verifyDebugRounds(task, requireNotNull(args.getString("visitDebugRounds")).toInt())
+    }
+
+    private suspend fun verifyDebugRounds(task: VisitTask, rounds: Int) {
+        require(rounds in 2..20)
+        val inst = InstrumentationRegistry.getInstrumentation()
         val app = inst.targetContext.appModel
         if (app.service.value == null) reconnectDeviceClickService(inst)
         val service = withTimeout(10_000) { app.service.first { it != null } }!!
         val model = app.privateModel
-        val native = AndroidUiBridge(service, PrivateModel.TARGET, visitButton = VisitTask.HOUSING::visitButton) { null }
+        val native = AndroidUiBridge(service, PrivateModel.TARGET, visitButton = task::visitButton) { null }
+        val observations = VisitObservation(capture = native::capture)
+        val contract = VisitContract(native.target)
+        val initial = observations.read(task.listReadTimeoutMs)
+        assertTrue("Open the selected task's populated pending list first", task.pendingPage(initial) && task.visitButton(initial) != null)
         val prefs = service.getSharedPreferences("operation_fence", android.content.Context.MODE_PRIVATE)
         val formalState = prefs.all
         val original = withContext(Dispatchers.Main) {
@@ -124,39 +139,56 @@ class DeviceHousingVisitTest {
             withContext(Dispatchers.Main) {
                 checkNotNull(model.controller).apply {
                     assertTrue(debugging)
-                    arm(VisitExecution.FORMAL, VisitTask.HOUSING)
+                    arm(VisitExecution.FORMAL, task)
                     toggle()
                 }
             }
             val started = SystemClock.elapsedRealtime()
             val controller = checkNotNull(model.controller)
+            val state = model.visitState(task)
+            val stopped = setOf(VisitStatus.COMPLETED, VisitStatus.PAUSED, VisitStatus.ERROR)
             for (expected in 1..rounds) {
                 val expectedStatus = if (expected == rounds) VisitStatus.COMPLETED else VisitStatus.WAITING
-                val observed = withTimeout(if (expected == 1) 40_000 else 115_000L) {
-                    model.visitState(VisitTask.HOUSING).first {
-                        it.status in setOf(VisitStatus.COMPLETED, VisitStatus.PAUSED, VisitStatus.ERROR) ||
-                            it.status == VisitStatus.WAITING && it.rounds >= expected
+                val observed = withTimeout(if (expected == 1) 75_000 else 115_000L) {
+                    state.first {
+                        it.status in stopped || it.status == VisitStatus.WAITING && (expected == 1 || it.rounds >= expected)
                     }
                 }
+                val observedAt = SystemClock.elapsedRealtime()
                 assertEquals("After ${observed.rounds} rounds, ${observed.step}: ${observed.message}", expectedStatus, observed.status)
                 assertEquals(expected.toLong(), observed.rounds)
                 assertFalse(observed.pendingSubmission)
                 assertEquals(formalState, prefs.all)
                 if (expectedStatus == VisitStatus.WAITING) {
-                    assertEquals(VisitStep.GAP, observed.step)
-                    assertTrue(observed.remainingWaitMs in 59_000..61_000)
+                    assertEquals(VisitStep.SUBMIT, observed.step)
+                    assertTrue(observed.remainingWaitMs in 1 until MIN_SUBMISSION_INTERVAL_MS)
+                    val form = observations.read(task.listReadTimeoutMs)
+                    assertTrue(task.formPublished(form))
+                    contract.verifyValues(form, task.expectedAddress(form))
                 }
                 inst.sendStatus(2, Bundle().apply {
+                    putString("debug_task", task.id)
                     putInt("confirmed_debug_round", expected)
-                    putLong("elapsed_ms", SystemClock.elapsedRealtime() - started)
+                    putLong("elapsed_ms", observedAt - started)
                     putLong("debug_countdown_ms", observed.remainingWaitMs)
+                    if (expectedStatus == VisitStatus.WAITING) putInt("filled_form_round", expected + 1)
                     putInt("coloros_prompts_kept_enabled", controller.colorOsPromptsKeptEnabled)
                 })
+                if (expectedStatus == VisitStatus.WAITING) {
+                    val returned = withTimeout(MIN_SUBMISSION_INTERVAL_MS + 35_000) {
+                        state.first { it.status in stopped || it.rounds > expected }
+                    }
+                    assertEquals("While awaiting return, ${returned.step}: ${returned.message}", (expected + 1).toLong(), returned.rounds)
+                    assertTrue("Returned before the countdown finished",
+                        SystemClock.elapsedRealtime() - observedAt >= observed.remainingWaitMs - 1_000)
+                }
             }
             assertTrue(SystemClock.elapsedRealtime() - started >= (rounds - 1) * MIN_SUBMISSION_INTERVAL_MS)
-            assertTrue(VisitTask.HOUSING.pendingPage(VisitObservation(capture = native::capture).read()))
+            assertTrue(task.pendingPage(observations.read(task.listReadTimeoutMs)))
             inst.sendStatus(2, Bundle().apply {
+                putString("debug_task", task.id)
                 putInt("completed_debug_rounds", rounds)
+                putLong("total_elapsed_ms", SystemClock.elapsedRealtime() - started)
                 putInt("coloros_prompts_kept_enabled", controller.colorOsPromptsKeptEnabled)
             })
         } finally {

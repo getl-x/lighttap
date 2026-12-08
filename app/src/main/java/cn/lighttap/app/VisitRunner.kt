@@ -53,10 +53,6 @@ class VisitRunner(
                 while (isActive && token == generation) {
                     val step = state.value.step
                     if (step == VisitStep.GAP) {
-                        if (driver.debugging) {
-                            awaitSubmissionSlot(token)
-                            if (token != generation) return@launch
-                        }
                         debug(VisitDebugKind.STEP_START)
                         withTimeout(stepBudget.coerceAtLeast(1)) { driver.validate(VisitStep.GAP) }
                         if (token != generation) return@launch
@@ -65,8 +61,10 @@ class VisitRunner(
                         stepBudget = 30_000
                         continue
                     }
-                    if (step == VisitStep.SUBMIT && !driver.debugging) {
-                        val lead = if (state.value.execution == VisitExecution.FORMAL) driver.submissionPreparationLeadMs else 0
+                    if (step == VisitStep.SUBMIT) {
+                        val lead = if (!driver.debugging && state.value.execution == VisitExecution.FORMAL) {
+                            driver.submissionPreparationLeadMs
+                        } else 0
                         if (lead > 0) {
                             awaitSubmissionSlot(token, lead)
                             ensureActive()
@@ -176,7 +174,7 @@ class VisitRunner(
         while (token == generation && currentCoroutineContext().isActive) {
             val left = remainingSubmissionWait()
             if (left <= stopAtMs) break
-            val message = if (driver.debugging) "已回到待办，等待下一轮" else "填写完成，等待提交间隔"
+            val message = if (driver.debugging) "填写完成，等待返回待办" else "填写完成，等待提交间隔"
             mutable.value = state.value.copy(status = VisitStatus.WAITING, remainingWaitMs = left, message = message)
             if (!waiting) { debug(VisitDebugKind.WAIT, waitMs = left); waiting = true }
             delay(minOf(1_000, left - stopAtMs))

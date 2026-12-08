@@ -2,6 +2,7 @@ package cn.lighttap.app
 
 import android.content.Context
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -73,7 +74,9 @@ class DeviceEnterpriseVisitTest {
                 model.unlock(VisitAccess.DEBUG)
                 model.settings.value.also {
                     val recognition = if (args.getString("enterpriseImage") == "true") VisitRecognition.IMAGE else VisitRecognition.CONTROLS
-                    model.edit { settings -> settings.copy(mode = VisitRunMode.ONCE, recognition = recognition) }
+                    model.edit { settings ->
+                        settings.copy(mode = VisitRunMode.COUNT, countText = "2", waitText = "61", recognition = recognition)
+                    }
                 }
             }
             try {
@@ -85,11 +88,28 @@ class DeviceEnterpriseVisitTest {
                         toggle()
                     }
                 }
+                val nextWait = withTimeout(80_000) {
+                    model.visitState(task).first {
+                        it.status in setOf(VisitStatus.WAITING, VisitStatus.COMPLETED, VisitStatus.ERROR, VisitStatus.PAUSED)
+                    }
+                }
+                val waitObservedAt = SystemClock.elapsedRealtime()
+                assertEquals("${nextWait.step} ${nextWait.message}", VisitStatus.WAITING, nextWait.status)
+                assertEquals(1L, nextWait.rounds)
+                assertEquals(VisitStep.SUBMIT, nextWait.step)
+                assertTrue(nextWait.remainingWaitMs in 1 until MIN_SUBMISSION_INTERVAL_MS)
+                val nextForm = observations.read(task.listReadTimeoutMs)
+                assertEquals(record.address, enterpriseAddress(nextForm))
+                assertEquals(record.address, contract.fieldValue(nextForm, "检查地址"))
+                assertEquals(VisitContract.DESCRIPTION, contract.fieldValue(nextForm, "走访描述"))
+                inst.sendStatus(2, Bundle().apply { putLong("debug_wait_on_filled_form_ms", nextWait.remainingWaitMs) })
+
                 val returned = withTimeout(80_000) {
                     model.visitState(task).first { it.status in setOf(VisitStatus.COMPLETED, VisitStatus.ERROR, VisitStatus.PAUSED) }
                 }
                 assertEquals("${returned.step} ${returned.message}", VisitStatus.COMPLETED, returned.status)
-                assertEquals(1L, returned.rounds)
+                assertEquals(2L, returned.rounds)
+                assertTrue(SystemClock.elapsedRealtime() - waitObservedAt >= nextWait.remainingWaitMs - 1_000)
                 assertTrue(task.pendingPage(observations.read(task.listReadTimeoutMs)))
                 assertFalse(returned.pendingSubmission)
                 assertEquals(previousFence, preferences.all)
