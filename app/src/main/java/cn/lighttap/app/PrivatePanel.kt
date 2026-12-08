@@ -37,25 +37,28 @@ internal fun PrivatePanel(model: AppModel, page: DashboardPage, navigate: (Dashb
     val access by local.session.access.collectAsStateWithLifecycle()
     val debugging = access == VisitAccess.DEBUG
     val settings by local.settings.collectAsStateWithLifecycle()
-    val housing by local.housingSelected.collectAsStateWithLifecycle()
-    val populationState by local.state.collectAsStateWithLifecycle()
-    val housingState by local.housingState.collectAsStateWithLifecycle()
-    val state = if (housing) housingState else populationState
-    val otherActive = if (housing) populationState.active else housingState.active
+    val task by local.selectedTask.collectAsStateWithLifecycle()
+    val taskStates = VisitTask.entries.associateWith { local.visitState(it).collectAsStateWithLifecycle().value }
+    val state = taskStates.getValue(task)
+    val otherActive = taskStates.any { (other, status) -> other != task && status.active }
     val anyActive = state.active || otherActive
-    val taskTitle = if (housing) "房屋走访任务" else "人口走访任务"
+    val taskTitle = "${task.title}任务"
+    val taskGlyph = when (task) {
+        VisitTask.POPULATION -> DashboardGlyph.LIST
+        VisitTask.HOUSING -> DashboardGlyph.HOUSE
+        VisitTask.ENTERPRISE -> DashboardGlyph.CASE
+    }
     val service by model.service.collectAsStateWithLifecycle()
     val screen by model.screen.collectAsStateWithLifecycle()
-    val populationProbe by local.probeResult.collectAsStateWithLifecycle()
-    val housingProbe by local.housingProbeResult.collectAsStateWithLifecycle()
-    val probe = if (housing) housingProbe else populationProbe
+    val taskProbes = VisitTask.entries.associateWith { local.probeResult(it).collectAsStateWithLifecycle().value }
+    val probe = taskProbes.getValue(task)
     val storageError by local.storageError.collectAsStateWithLifecycle()
     val saving by local.saving.collectAsStateWithLifecycle()
     val cacheBusy by local.runtimeCacheBusy.collectAsStateWithLifecycle()
     val controller = local.controller
     val context = LocalContext.current
     val supported = Build.VERSION.SDK_INT >= 30
-    val probing = populationProbe == "正在只读检查，未执行操作" || housingProbe == "正在只读检查，未执行操作"
+    val probing = taskProbes.values.any { it == "正在只读检查，未执行操作" }
     val owner = LocalLifecycleOwner.current
     var revision by remember { mutableIntStateOf(0) }
     DisposableEffect(owner) {
@@ -80,7 +83,7 @@ internal fun PrivatePanel(model: AppModel, page: DashboardPage, navigate: (Dashb
         DashboardPage.SPECIAL -> {
             PageHeading(if (debugging) "走访调试" else "专用任务",
                 if (debugging) "填表后返回待办，按间隔重复测试" else "走访填报 · 蒙政通")
-            VisitSwitch(housing) { local.housingSelected.value = it }
+            VisitSwitch(task) { local.selectedTask.value = it }
             val canArm = allReady && !anyActive && !probing && !saving && !cacheBusy && settings.error(debugging) == null && storageError == null
             val status = when {
                 state.active -> state.message
@@ -125,12 +128,12 @@ internal fun PrivatePanel(model: AppModel, page: DashboardPage, navigate: (Dashb
             if (!state.active) {
                 Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     VisitModeCard(
-                        glyph = if (housing) DashboardGlyph.HOUSE else DashboardGlyph.LIST, title = "逐步运行",
+                        glyph = taskGlyph, title = "逐步运行",
                         description = if (debugging) "每一步完成后暂停，返回前需手动继续。" else "每一步完成后暂停，提交前需手动继续。",
                         action = "进入逐步运行", enabled = canArm, emphasized = true,
-                    ) { controller?.arm(VisitExecution.STEP_TEST, housing) }
+                    ) { controller?.arm(VisitExecution.STEP_TEST, task) }
                     VisitModeCard(
-                        glyph = if (housing) DashboardGlyph.HOUSE else DashboardGlyph.TIMER,
+                        glyph = if (task == VisitTask.POPULATION) DashboardGlyph.TIMER else taskGlyph,
                         title = when {
                             debugging -> "自动调试"
                             settings.recognition == VisitRecognition.IMAGE -> "正式运行 · 图像备用"
@@ -139,7 +142,7 @@ internal fun PrivatePanel(model: AppModel, page: DashboardPage, navigate: (Dashb
                         description = if (debugging) "填表、返回待办并倒计时，按设定轮数运行。"
                             else "按运行设置执行，控制条显示进度和提交倒计时。",
                         action = if (debugging) "进入自动调试" else "进入正式运行", enabled = canArm, emphasized = false,
-                    ) { controller?.arm(VisitExecution.FORMAL, housing) }
+                    ) { controller?.arm(VisitExecution.FORMAL, task) }
                     Text("回到对应的待办列表，用悬浮控制条开始。", color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall)
                 }
@@ -163,11 +166,11 @@ internal fun PrivatePanel(model: AppModel, page: DashboardPage, navigate: (Dashb
         }
         DashboardPage.VISIT_PARAMETERS -> {
             PageHeading("运行参数", taskTitle)
-            VisitParameters(local, settings, housing, debugging, editable = !anyActive, recognitionEditable = !anyActive && !probing && !saving)
+            VisitParameters(local, settings, task, debugging, editable = !anyActive, recognitionEditable = !anyActive && !probing && !saving)
         }
         DashboardPage.VISIT_RECORDS -> {
             PageHeading("记录与诊断", taskTitle)
-            VisitRecords(model, state, probe, housing, debugging, service != null && !otherActive, cacheBusy)
+            VisitRecords(model, state, probe, task, debugging, service != null && !otherActive, cacheBusy)
         }
         else -> Unit
     }
@@ -205,14 +208,14 @@ private fun VisitModeCard(
 }
 
 @Composable
-private fun VisitSwitch(housing: Boolean, select: (Boolean) -> Unit) {
+private fun VisitSwitch(task: VisitTask, select: (VisitTask) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Surface(shape = RoundedCornerShape(14.dp), color = colors.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.padding(4.dp).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (isHousing in listOf(false, true)) {
-                val selected = isHousing == housing
+            for (option in VisitTask.entries) {
+                val selected = option == task
                 Surface(
-                    onClick = { select(isHousing) },
+                    onClick = { select(option) },
                     selected = selected,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
@@ -220,7 +223,7 @@ private fun VisitSwitch(housing: Boolean, select: (Boolean) -> Unit) {
                     border = if (selected) BorderStroke(1.dp, colors.outlineVariant) else null,
                 ) {
                     Box(Modifier.padding(horizontal = 4.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-                        Text(if (isHousing) "房屋走访" else "人口走访", color = if (selected) colors.primary else colors.onSurfaceVariant,
+                        Text(option.title, color = if (selected) colors.primary else colors.onSurfaceVariant,
                             style = MaterialTheme.typography.labelLarge, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
                     }
                 }
@@ -236,7 +239,7 @@ private val VisitRunMode.label: String get() = when (this) {
 }
 
 @Composable
-private fun VisitParameters(local: PrivateModel, settings: VisitSettings, housing: Boolean, debugging: Boolean,
+private fun VisitParameters(local: PrivateModel, settings: VisitSettings, task: VisitTask, debugging: Boolean,
                             editable: Boolean, recognitionEditable: Boolean) {
     var details by rememberSaveable { mutableStateOf(false) }
     ToolCard("识别方式") {
@@ -274,17 +277,20 @@ private fun VisitParameters(local: PrivateModel, settings: VisitSettings, housin
                 else "提交后，从首次识别到待办页按钮或空列表提示开始计时。等待返回期间禁止再次提交，暂停期间计时继续。",
                 style = MaterialTheme.typography.bodySmall)
             Text("待办为空时会先复核。指定轮数未完成时保留进度，可刷新待办后继续。", style = MaterialTheme.typography.bodySmall)
-            Text(if (housing) "检查地址使用住所地址，为空时填写松州园小区。走访描述填写无异常。已有不同内容时暂停。"
-                else "检查地址填写松州园小区，走访描述填写无异常。已有其他内容或状态异常时停止。",
+            Text(when (task) {
+                VisitTask.HOUSING -> "检查地址使用住所地址，为空时填写松州园小区。走访描述填写无异常。已有不同内容时暂停。"
+                VisitTask.POPULATION -> "检查地址填写松州园小区，走访描述填写无异常。已有其他内容或状态异常时停止。"
+                VisitTask.ENTERPRISE -> "检查地址使用表单上方的地址，读不到唯一地址时暂停。走访描述填写无异常。"
+            },
                 style = MaterialTheme.typography.bodySmall)
         }
     }
 }
 
 @Composable
-private fun VisitRecords(model: AppModel, state: VisitState, probe: String, housing: Boolean, debugging: Boolean, serviceReady: Boolean, cacheBusy: Boolean) {
+private fun VisitRecords(model: AppModel, state: VisitState, probe: String, task: VisitTask, debugging: Boolean, serviceReady: Boolean, cacheBusy: Boolean) {
     val local = model.privateModel
-    val history by local.visitHistory(housing, debugging).collectAsStateWithLifecycle()
+    val history by local.visitHistory(task, debugging).collectAsStateWithLifecycle()
     var showHistory by rememberSaveable { mutableStateOf(false) }
     var clear by rememberSaveable { mutableStateOf(false) }
     ToolCard("本次运行记录") {
@@ -312,7 +318,7 @@ private fun VisitRecords(model: AppModel, state: VisitState, probe: String, hous
         onDismissRequest = { clear = false }, title = { Text("清理运行缓存？") },
         text = { Text("清理会停止任务，并清除运行步骤、计数、待处理状态及识图缓存。请回到待办列表重新开始。") },
         confirmButton = {
-            TextButton(enabled = serviceReady && !cacheBusy, onClick = { local.controller?.clearRuntimeCache(housing); clear = false }) { Text("确认清理") }
+            TextButton(enabled = serviceReady && !cacheBusy, onClick = { local.controller?.clearRuntimeCache(task); clear = false }) { Text("确认清理") }
         },
         dismissButton = { TextButton(onClick = { clear = false }) { Text("取消") } },
     )

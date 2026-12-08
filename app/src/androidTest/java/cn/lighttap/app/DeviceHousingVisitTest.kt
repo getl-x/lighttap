@@ -109,7 +109,7 @@ class DeviceHousingVisitTest {
         if (app.service.value == null) reconnectDeviceClickService(inst)
         val service = withTimeout(10_000) { app.service.first { it != null } }!!
         val model = app.privateModel
-        val native = AndroidUiBridge(service, PrivateModel.TARGET, visitButton = ::housingVisitButton) { null }
+        val native = AndroidUiBridge(service, PrivateModel.TARGET, visitButton = VisitTask.HOUSING::visitButton) { null }
         val prefs = service.getSharedPreferences("operation_fence", android.content.Context.MODE_PRIVATE)
         val formalState = prefs.all
         val original = withContext(Dispatchers.Main) {
@@ -124,7 +124,7 @@ class DeviceHousingVisitTest {
             withContext(Dispatchers.Main) {
                 checkNotNull(model.controller).apply {
                     assertTrue(debugging)
-                    arm(VisitExecution.FORMAL, housing = true)
+                    arm(VisitExecution.FORMAL, VisitTask.HOUSING)
                     toggle()
                 }
             }
@@ -133,7 +133,7 @@ class DeviceHousingVisitTest {
             for (expected in 1..rounds) {
                 val expectedStatus = if (expected == rounds) VisitStatus.COMPLETED else VisitStatus.WAITING
                 val observed = withTimeout(if (expected == 1) 40_000 else 115_000L) {
-                    model.housingState.first {
+                    model.visitState(VisitTask.HOUSING).first {
                         it.status in setOf(VisitStatus.COMPLETED, VisitStatus.PAUSED, VisitStatus.ERROR) ||
                             it.status == VisitStatus.WAITING && it.rounds >= expected
                     }
@@ -154,7 +154,7 @@ class DeviceHousingVisitTest {
                 })
             }
             assertTrue(SystemClock.elapsedRealtime() - started >= (rounds - 1) * MIN_SUBMISSION_INTERVAL_MS)
-            assertTrue(housingPendingPage(VisitObservation(capture = native::capture).read()))
+            assertTrue(VisitTask.HOUSING.pendingPage(VisitObservation(capture = native::capture).read()))
             inst.sendStatus(2, Bundle().apply {
                 putInt("completed_debug_rounds", rounds)
                 putInt("coloros_prompts_kept_enabled", controller.colorOsPromptsKeptEnabled)
@@ -197,12 +197,12 @@ class DeviceHousingVisitTest {
                 model.connect(service, fence)
                 model.session.unlock()
                 checkNotNull(model.controller).apply {
-                    arm(VisitExecution.FORMAL, housing = true)
+                    arm(VisitExecution.FORMAL, VisitTask.HOUSING)
                     toggle()
                 }
             }
             suspend fun waitForCountdown() = withTimeout(45_000) {
-                model.housingState.first { it.status in setOf(VisitStatus.WAITING, VisitStatus.PAUSED, VisitStatus.ERROR) }.also {
+                model.visitState(VisitTask.HOUSING).first { it.status in setOf(VisitStatus.WAITING, VisitStatus.PAUSED, VisitStatus.ERROR) }.also {
                     assertEquals("${it.step} ${it.message}", VisitStatus.WAITING, it.status)
                     assertEquals(VisitStep.SUBMIT, it.step)
                     assertTrue(it.remainingWaitMs > 0)
@@ -227,7 +227,7 @@ class DeviceHousingVisitTest {
                 assertTrue("The high-priority notification must be visible as a banner", visible == true)
                 assertEquals(VisitForeground.TARGET, confirmVisitForeground(service, PrivateModel.TARGET))
                 assertTrue(housingFormPublished(VisitObservation(capture = native::capture).read()))
-                assertEquals(VisitStatus.WAITING, model.housingState.value.status)
+                assertEquals(VisitStatus.WAITING, model.visitState(VisitTask.HOUSING).value.status)
                 inst.sendStatus(2, Bundle().apply { putBoolean("heads_up_visible_and_waiting", true) })
             } finally {
                 notices.cancel(noticeId)
@@ -238,14 +238,14 @@ class DeviceHousingVisitTest {
             withTimeout(6_000) {
                 while (power.isInteractive || automation.holdsVisitDisplay()) delay(100)
             }
-            val locked = withTimeout(4_000) { model.housingState.first { it.status == VisitStatus.PAUSED } }
+            val locked = withTimeout(4_000) { model.visitState(VisitTask.HOUSING).first { it.status == VisitStatus.PAUSED } }
             assertEquals(VISIT_SCREEN_OFF, locked.message)
             assertFalse(locked.pendingSubmission)
             automation.shell("input keyevent KEYCODE_WAKEUP")
             automation.shell("wm dismiss-keyguard")
             withTimeout(12_000) { while (!power.isInteractive || keyguard.isKeyguardLocked) delay(100) }
             delay(1_200)
-            assertEquals(locked, model.housingState.value)
+            assertEquals(locked, model.visitState(VisitTask.HOUSING).value)
             assertFalse(automation.holdsVisitDisplay())
             withContext(Dispatchers.Main) { checkNotNull(model.controller).toggle() }
             waitForCountdown()
@@ -271,9 +271,9 @@ class DeviceHousingVisitTest {
                 withTimeout(4_000) { dispatched.await() }
                 delay(220)
                 assertFalse("Automatic gesture completed too early", finished)
-                assertEquals("The automatic gesture must not pause itself", VisitStatus.WAITING, model.housingState.value.status)
+                assertEquals("The automatic gesture must not pause itself", VisitStatus.WAITING, model.visitState(VisitTask.HOUSING).value.status)
                 automation.tapViaInputDevice(screen.width, screen.height, (screen.width * .97f).toInt(), (screen.height * .40f).toInt())
-                val paused = withTimeout(5_000) { model.housingState.first { it.status == VisitStatus.PAUSED } }
+                val paused = withTimeout(5_000) { model.visitState(VisitTask.HOUSING).first { it.status == VisitStatus.PAUSED } }
                 assertEquals("检测到手动触屏，已暂停", paused.message)
                 withTimeout(4_000) { while (automation.holdsVisitDisplay()) delay(50) }
                 inst.sendStatus(2, Bundle().apply { putBoolean("manual_input_during_automatic_gesture_paused", true) })
@@ -341,7 +341,7 @@ class DeviceHousingVisitTest {
         val app = inst.targetContext.appModel
         if (app.service.value == null) reconnectDeviceClickService(inst)
         val service = withTimeoutOrNull(10_000) { app.service.first { it != null } } ?: error("Click service did not reconnect")
-        val native = AndroidUiBridge(service, PrivateModel.TARGET, visitButton = ::housingVisitButton,
+        val native = AndroidUiBridge(service, PrivateModel.TARGET, visitButton = VisitTask.HOUSING::visitButton,
             optimizeListNavigation = true) { null }
         val start = SystemClock.elapsedRealtime()
         val full = native.capture()
@@ -349,8 +349,8 @@ class DeviceHousingVisitTest {
         val visibleStart = SystemClock.elapsedRealtime()
         val visible = checkNotNull(native.captureVisitList())
         val visibleMs = SystemClock.elapsedRealtime() - visibleStart
-        val button = housingVisitButton(full) ?: error("Expected first visible housing visit")
-        assertEquals(button, housingVisitButton(visible))
+        val button = VisitTask.HOUSING.visitButton(full) ?: error("Expected first visible housing visit")
+        assertEquals(button, VisitTask.HOUSING.visitButton(visible))
         inst.sendStatus(2, Bundle().apply {
             putInt("full_nodes", full.nodes.size)
             putLong("full_ms", fullMs)
@@ -373,10 +373,10 @@ class DeviceHousingVisitTest {
         val verified = model.verified.value
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val surface = VisitSurfaceGuard()
-        val native = AndroidUiBridge(service, PrivateModel.TARGET, visitButton = ::housingVisitButton,
-            navigationReadTimeoutMs = HOUSING_LIST_READ_TIMEOUT_MS, samePage = ::sameHousingPage,
+        val native = AndroidUiBridge(service, PrivateModel.TARGET, visitButton = VisitTask.HOUSING::visitButton,
+            navigationReadTimeoutMs = ADDRESS_LIST_READ_TIMEOUT_MS, samePage = VisitTask.HOUSING::samePage,
             optimizeListNavigation = true) { null }
-        val image = AndroidImageVisitUiAccess(service, native, surface, VisitDiagnostics.NONE, housing = true)
+        val image = AndroidImageVisitUiAccess(service, native, surface, VisitDiagnostics.NONE, task = VisitTask.HOUSING)
         val useImage = arguments.getString("housingImage") == "true"
         val bridge = SelectedVisitUiAccess({ if (useImage) VisitRecognition.IMAGE else VisitRecognition.CONTROLS },
             SurfaceVisitUiAccess(native, surface), image)
@@ -394,7 +394,7 @@ class DeviceHousingVisitTest {
             override fun clear() = false
         }
         val actual = AndroidVisitDriver(bridge, VisitChoiceVerifier { _, _ -> error("Not a population form") }, fence, now,
-            housing = HousingVisit(native, surface, gesture = { tree, point ->
+            addressVisit = AddressVisit(VisitTask.HOUSING, native, surface, gesture = { tree, point ->
                 native.gestureIfTarget(tree, point) ?: throw VisitReadPending("执行前目标窗口暂不可读取")
             }, recheck = { attempt -> native.foreground.afterRecheck { attempt() } }))
         val stepTimes = mutableMapOf<VisitStep, Long>()
@@ -413,16 +413,16 @@ class DeviceHousingVisitTest {
             withContext(Dispatchers.Main) {
                 model.session.unlock()
                 model.verified.value = false
-                controller.arm(VisitExecution.FORMAL, housing = true)
-                assertTrue(controller.housingArmed)
+                controller.arm(VisitExecution.FORMAL, VisitTask.HOUSING)
+                assertTrue(controller.armedTask == VisitTask.HOUSING)
                 controller.arm(VisitExecution.FORMAL)
-                assertFalse(controller.housingArmed)
+                assertFalse(controller.armedTask == VisitTask.HOUSING)
                 controller.stopAndHide()
             }
             if (testNotification) {
                 val automation = inst.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
                 withContext(Dispatchers.Main) {
-                    controller.arm(VisitExecution.STEP_TEST, housing = true)
+                    controller.arm(VisitExecution.STEP_TEST, VisitTask.HOUSING)
                     controller.toggle()
                 }
                 withTimeout(3_000) { while (!automation.holdsVisitDisplay()) delay(40) }
@@ -440,8 +440,8 @@ class DeviceHousingVisitTest {
                         assertTrue(automation.injectInputEvent(touch, true))
                     } finally { touch.recycle() }
                 }
-                val paused = withTimeoutOrNull(5_000) { model.housingState.first { it.status == VisitStatus.PAUSED } }
-                    ?: error("Touch did not pause visit: ${model.housingState.value.status} ${model.housingState.value.step}")
+                val paused = withTimeoutOrNull(5_000) { model.visitState(VisitTask.HOUSING).first { it.status == VisitStatus.PAUSED } }
+                    ?: error("Touch did not pause visit: ${model.visitState(VisitTask.HOUSING).value.status} ${model.visitState(VisitTask.HOUSING).value.step}")
                 assertEquals("检测到手动触屏，已暂停", paused.message)
                 assertEquals(VisitStep.FIND_LIST, paused.step)
                 withTimeout(3_000) { while (automation.holdsVisitDisplay()) delay(40) }
@@ -460,7 +460,7 @@ class DeviceHousingVisitTest {
                     service.onInterrupt()
                 }
                 val checkpoint = withTimeout(25_000) {
-                    model.housingState.first { it.status == VisitStatus.CHECKPOINT || it.status == VisitStatus.ERROR }
+                    model.visitState(VisitTask.HOUSING).first { it.status == VisitStatus.CHECKPOINT || it.status == VisitStatus.ERROR }
                 }
                 assertEquals(checkpoint.message, VisitStatus.CHECKPOINT, checkpoint.status)
                 assertEquals(VisitStep.OPEN_FORM, checkpoint.step)

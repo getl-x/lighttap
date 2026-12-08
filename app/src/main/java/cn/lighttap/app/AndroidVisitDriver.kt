@@ -83,7 +83,7 @@ class AndroidVisitDriver internal constructor(
     private val bridge: VisitUiAccess, private val vision: VisitChoiceVerifier, fence: VisitSubmissionFence,
     private val now: () -> Long,
     private val diagnostics: VisitDiagnostics = VisitDiagnostics.NONE,
-    private val housing: HousingVisit? = null,
+    private val addressVisit: AddressVisit? = null,
     private val debugControls: VisitUiAccess? = null,
     private val prepareUi: suspend () -> Unit = {},
 ) : VisitDriver {
@@ -91,8 +91,10 @@ class AndroidVisitDriver internal constructor(
                 prepareUi: suspend () -> Unit = {}) : this(
         bridge, vision, AndroidSubmissionFence(service), { SystemClock.elapsedRealtime() }, diagnostics, prepareUi = prepareUi)
     private val contract = VisitContract(bridge.target)
+    private val task = addressVisit?.task ?: VisitTask.POPULATION
     private val fence = if (debugControls == null) fence else DebugVisitFence
     private var formIdentity: VisitFormEvidence? = null
+    private var expectedEnterprise: VisitRecord? = null
     private var lastReturnedRecord: String? = null
     private var returnedToList = false
     override val debugging get() = debugControls != null
@@ -111,19 +113,17 @@ class AndroidVisitDriver internal constructor(
         private set
     private val observations = VisitObservation(now, diagnostics, ::samePage) { bridge.capture() }
     private val listObservations = VisitObservation(capture = ::captureList)
-    private val fenceOwner = if (housing == null) bridge.target else "${bridge.target}:housing"
+    private val fenceOwner = if (task == VisitTask.POPULATION) bridge.target else "${bridge.target}:${task.id}"
     internal val otherTaskPending get() = pendingSubmission && fence.target != fenceOwner
-    private fun samePage(before: UiTree, after: UiTree) =
-        if (housing == null) sameVisitPage(before, after) else sameHousingPage(before, after)
-    private fun visitButton(tree: UiTree) = if (housing == null) contract.visitButton(tree) else housingVisitButton(tree)
-    private fun taskMatchesList(tree: UiTree) = (housing != null) == housingPendingPage(tree)
-    private fun pendingListSelected(tree: UiTree) = taskMatchesList(tree) && contract.pendingListSelected(tree)
-    private fun emptyPendingList(tree: UiTree) = taskMatchesList(tree) && contract.emptyPendingList(tree)
-    private val listReadTimeoutMs = if (housing == null) VisitObservation.READ_TIMEOUT_MS else HOUSING_LIST_READ_TIMEOUT_MS
+    private fun samePage(before: UiTree, after: UiTree) = task.samePage(before, after)
+    private fun visitButton(tree: UiTree) = task.visitButton(tree)
+    private fun pendingListSelected(tree: UiTree) = task.pendingPage(tree)
+    private fun emptyPendingList(tree: UiTree) = task.ownsList(tree) && contract.emptyPendingList(tree)
+    private val listReadTimeoutMs get() = task.listReadTimeoutMs
     private suspend fun captureList() = bridge.captureVisitList() ?: bridge.capture()
     private suspend fun readList() = listObservations.read(listReadTimeoutMs)
-    private fun evidence(tree: UiTree) = if (housing == null) contract.formEvidence(tree) else housingFormEvidence(tree)
-    private fun expectedAddress(tree: UiTree) = if (housing == null) VisitContract.ADDRESS else housingAddress(tree)
+    private fun evidence(tree: UiTree) = task.formEvidence(tree)
+    private fun expectedAddress(tree: UiTree) = task.expectedAddress(tree)
     private fun verifyValues(tree: UiTree) = contract.verifyValues(tree, expectedAddress(tree))
     override val recoveryStep: VisitStep? get() = when { pendingSubmission || debugReturning -> VisitStep.WAIT_LIST; retryOpening -> VisitStep.OPEN_FORM; opening -> VisitStep.WAIT_FORM; else -> null }
     override val pendingSubmission: Boolean get() = fence.hash != null
@@ -195,6 +195,7 @@ class AndroidVisitDriver internal constructor(
             preparedVisit = null
             if (pendingSubmission) throw VisitMismatch("仍有未确认提交，禁止开始下一轮")
             val initial = readList()
+            if (!task.ownsList(initial)) throw VisitMismatch("请打开当前走访任务的待办页")
             val empty = pendingListEmpty(initial, ::captureList)
             if (!empty && initial.visibleList && !contract.loading(initial) && pendingListSelected(initial)) {
                 visitButton(initial)?.let { preparedVisit = initial to it }
@@ -207,7 +208,7 @@ class AndroidVisitDriver internal constructor(
         VisitStep.OPEN_FORM -> {
             val prepared = preparedVisit.also { preparedVisit = null }
             val tree = prepared?.first ?: readList()
-            if (!taskMatchesList(tree)) throw VisitMismatch("请打开当前走访任务的待办页")
+            if (!task.ownsList(tree)) throw VisitMismatch("请打开当前走访任务的待办页")
             val button = prepared?.second ?: visitButton(tree)
             val image = if (button == null) bridge.findVisitImage(tree) else null
             if (button == null && image == null) throw VisitMismatch(VISIT_BUTTONS_MISSING)
@@ -228,7 +229,7 @@ class AndroidVisitDriver internal constructor(
                         openVisitControl(fresh, refreshedButton)
                     }
                 }
-                else bridge.openVisitImage(tree, checkNotNull(image))
+                else openVisitImage(tree, checkNotNull(image))
             } catch (e: VisitMismatch) {
                 if (e is VisitNavigationRejected || e is VisitPreActionMismatch) { opening = false; retryOpening = true }
                 throw e
@@ -243,7 +244,7 @@ class AndroidVisitDriver internal constructor(
             opening = false
             openingAt = null
             retryOpening = false
-            VisitEffect(message = if (housing == null) "已核验当前表单、字段和正常状态" else "已核验房屋走访表单")
+            VisitEffect(message = if (task == VisitTask.POPULATION) "已核验当前表单、字段和正常状态" else "已核验${task.title}表单")
         }
         VisitStep.FILL_ADDRESS -> fill("检查地址", ::expectedAddress)
         VisitStep.LOCATE_DESCRIPTION -> {
@@ -255,7 +256,7 @@ class AndroidVisitDriver internal constructor(
                     scrolls = 0
                     throw VisitMismatch("多次滚动后仍未定位描述框，停止适配")
                 }
-                if (housing != null) housing.scrollDescription(tree, field)
+                if (addressVisit != null) addressVisit.scrollDescription(tree, field)
                 else {
                     val scroll = tree.ancestors(field).firstOrNull { it.scrollable && it.enabled && it.visible }
                         ?: tree.nodes.singleOrNull {
@@ -276,7 +277,7 @@ class AndroidVisitDriver internal constructor(
                 VisitEffect(message = "表单及左上角返回按钮已核验")
             } else {
                 contract.submit(tree)
-                VisitEffect(message = if (housing == null) "记录、两字段及正常状态均一致；尚未提交" else "两字段已核验；尚未提交")
+                VisitEffect(message = if (task == VisitTask.POPULATION) "记录、两字段及正常状态均一致；尚未提交" else "两字段已核验；尚未提交")
             }
         }
         VisitStep.SUBMIT -> {
@@ -325,6 +326,7 @@ class AndroidVisitDriver internal constructor(
                 debugReturnAt = at
                 returnedToList = true
                 formIdentity = null
+                expectedEnterprise = null
                 diagnostics.record(VisitDebugEvent(VisitDebugKind.RETURN_CONFIRMED, step = step, pending = false, ok = true))
                 return VisitEffect(message = "已返回待办，调试轮次已确认")
             }
@@ -335,6 +337,7 @@ class AndroidVisitDriver internal constructor(
             lastReturnedRecord = returnedRecord
             returnedToList = true
             formIdentity = null
+            expectedEnterprise = null
             diagnostics.record(VisitDebugEvent(VisitDebugKind.RETURN_CONFIRMED, step = step, pending = false, ok = true))
             VisitEffect(message = "已返回待办页")
         }
@@ -394,14 +397,18 @@ class AndroidVisitDriver internal constructor(
         return verifyForm(tree)
     }
     private suspend fun verifyForm(tree: UiTree): UiTree {
-        if (housing == null) return verifyNormal(tree)
+        if (task == VisitTask.POPULATION) return verifyNormal(tree)
         checkForm(tree)
         return tree
     }
     private fun checkFormIdentity(tree: UiTree) {
         val expected = formIdentity
-        if (expected == null && housing == null) { contract.formIdentity(tree, null); return }
+        if (expected == null && task == VisitTask.POPULATION) { contract.formIdentity(tree, null); return }
         val current = evidence(tree)
+        expectedEnterprise?.let { record ->
+            if (current.nameHash != hashText("企业走访:${record.name}") || current.addressHash != hashText(record.address))
+                throw VisitMismatch("企业表单与所选待办条目不一致")
+        }
         if (expected == null) return
         if (!expected.matches(current)) throw VisitMismatch("运行期间表单记录已变化，已暂停")
         if (expected.addressHash == null && current.addressHash != null) formIdentity = current
@@ -412,11 +419,11 @@ class AndroidVisitDriver internal constructor(
     }
     private fun checkForm(tree: UiTree) {
         checkFormIdentity(tree)
-        if (housing == null) contract.form(tree, null, visualFallback = true)
+        if (task == VisitTask.POPULATION) contract.form(tree, null, visualFallback = true)
         contract.allowedFields(tree, expectedAddress(tree))
     }
     private fun fullyVisible(tree: UiTree, field: UiNode): Boolean =
-        housing?.fullyVisible(tree, field) ?: visitFieldFullyVisible(tree, field)
+        addressVisit?.fullyVisible(tree, field) ?: visitFieldFullyVisible(tree, field)
 
     private suspend fun fill(label: String, expectedValue: (UiTree) -> String): VisitEffect {
         val tree = checkedForm()
@@ -442,7 +449,7 @@ class AndroidVisitDriver internal constructor(
         return VisitEffect(message = "本字段填写并回读通过；未执行其他字段操作")
     }
     private suspend fun hasVisitButtons(tree: UiTree): Boolean =
-        taskMatchesList(tree) && (visitButton(tree) != null || bridge.findVisitImage(tree) != null)
+        task.ownsList(tree) && (visitButton(tree) != null || bridge.findVisitImage(tree) != null)
 
     private suspend fun pendingListEmpty(initial: UiTree, capture: suspend () -> UiTree = bridge::capture): Boolean {
         // A button pair or image can be visible before WebView exposes the tabs.
@@ -477,6 +484,7 @@ class AndroidVisitDriver internal constructor(
     }
 
     private suspend fun openVisitControl(tree: UiTree, button: UiNode) {
+        if (task == VisitTask.ENTERPRISE) expectedEnterprise = enterpriseListRecord(tree, button.bounds)
         try { bridge.openVisit(tree, button) }
         catch (rejected: VisitNavigationRejected) {
             // The system explicitly rejected the first click.
@@ -484,13 +492,18 @@ class AndroidVisitDriver internal constructor(
             retryOpening = true
             val fresh = readList()
             if (fresh.packageName != tree.packageName || fresh.windowId != tree.windowId || fresh.has("新增")) throw rejected
-            if (!taskMatchesList(fresh)) throw rejected
+            if (!task.ownsList(fresh)) throw rejected
             val image = bridge.findVisitImage(fresh) ?: throw rejected
             opening = true
             retryOpening = false
             openingAt = now()
-            bridge.openVisitImage(fresh, image)
+            openVisitImage(fresh, image)
         }
+    }
+
+    private suspend fun openVisitImage(tree: UiTree, image: VisitImageTarget) {
+        if (task == VisitTask.ENTERPRISE) expectedEnterprise = enterpriseListRecord(tree, image.bounds)
+        bridge.openVisitImage(tree, image)
     }
 
     private suspend fun waitForList(): Long {
@@ -531,10 +544,7 @@ class AndroidVisitDriver internal constructor(
         }
     }
 
-    private fun formPublished(tree: UiTree): Boolean = try {
-        if (housing != null) housingFormPublished(tree)
-        else tree.has("新增") && tree.has("走访记录") && !contract.loading(tree) && tree.has("正常") && tree.has("异常")
-    } catch (_: VisitMismatch) { false }
+    private fun formPublished(tree: UiTree): Boolean = try { task.formPublished(tree) } catch (_: VisitMismatch) { false }
     suspend fun probe(): String {
         prepareUi()
         val tree = observations.read(listReadTimeoutMs)
@@ -543,7 +553,7 @@ class AndroidVisitDriver internal constructor(
         return "走访记录和走访按钮可读；未点击"
     }
     override fun release() {
-        invalidatePrepared(); formIdentity = null; lastReturnedRecord = null; returnedToList = false
+        invalidatePrepared(); formIdentity = null; expectedEnterprise = null; lastReturnedRecord = null; returnedToList = false
         debugReturning = false; debugReturnAt = null
         scrolls = 0; opening = false; openingAt = null; retryOpening = false
     }

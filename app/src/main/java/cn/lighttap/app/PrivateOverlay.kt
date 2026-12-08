@@ -88,7 +88,7 @@ class PrivateOverlay(private val service: ClickAccessibilityService, private val
                 val expected = when {
                     debugging && state.step == VisitStep.SUBMIT -> "点击蓝色标题栏左上角返回"
                     debugging && state.step == VisitStep.VERIFY_FORM -> "核验表单和左上角返回按钮"
-                    controller.housingArmed && state.step == VisitStep.VERIFY_FORM -> "检查地址和走访描述已核验"
+                    controller.armedTask.usesAddressForm && state.step == VisitStep.VERIFY_FORM -> "检查地址和走访描述已核验"
                     else -> state.step.expected
                 }
                 append("\n预期 · ").append(expected)
@@ -140,7 +140,8 @@ class PrivateOverlay(private val service: ClickAccessibilityService, private val
             mode == VisitExecution.FORMAL -> "正式运行"
             else -> "逐步运行"
         }
-        val title = if (controller.housingArmed) "房屋走访 · $modeTitle" else modeTitle
+        val task = controller.armedTask
+        val title = if (task == VisitTask.POPULATION) modeTitle else "${task.title} · $modeTitle"
         handle.addView(text(title, 14, bold = true),
             LinearLayout.LayoutParams(0, -2, 1f))
         val rounds = text("", 11, LightTapColors.OVERLAY_ACCENT, bold = true).apply {

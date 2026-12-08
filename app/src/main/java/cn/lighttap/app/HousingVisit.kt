@@ -3,10 +3,11 @@ package cn.lighttap.app
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
-// A scrolled housing list retains hundreds of off-screen cards in the WebView tree.
-internal const val HOUSING_LIST_READ_TIMEOUT_MS = 15_000L
+// A scrolled address-based task list can retain hundreds of off-screen cards in the WebView tree.
+internal const val ADDRESS_LIST_READ_TIMEOUT_MS = 15_000L
 
-internal class HousingVisit(
+internal class AddressVisit(
+    val task: VisitTask,
     private val bridge: VisitUiAccess,
     private val surface: VisitSurfaceGuard,
     private val gesture: suspend (UiTree, ClickPoint) -> Unit,
@@ -20,9 +21,9 @@ internal class HousingVisit(
     suspend fun scrollDescription(tree: UiTree, field: UiNode) {
         val scroll = tree.ancestors(field).firstOrNull { it.scrollable && it.visible && it.enabled }
             ?: throw VisitMismatch("找不到走访描述所在的滚动区域")
-        val identity = housingFormEvidence(tree)
+        val identity = task.formEvidence(tree)
         fun checkForm(fresh: UiTree) {
-            if (!identity.matches(housingFormEvidence(fresh))) throw VisitMismatch("房屋走访表单已变化，请查看")
+            if (!identity.matches(task.formEvidence(fresh))) throw VisitMismatch("走访表单已变化，请查看")
         }
         val before = tree.under(scroll.path).associate { it.path to it.bounds }
         scrollForm(tree, scroll, ::checkForm)
@@ -49,7 +50,7 @@ internal class HousingVisit(
             return box.copy(top = maxOf(box.top, header.bounds.bottom), bottom = minOf(box.bottom, footerTop(page)))
         }
         val box = viewport(tree, container)
-        if (!box.nonEmpty) throw VisitMismatch("房屋表单滚动区域不可用")
+        if (!box.nonEmpty) throw VisitMismatch("走访表单滚动区域不可用")
         val x = (box.left + box.right) / 2f
         val height = box.bottom - box.top
         val swipe = ClickPoint(0, x, box.top + height * .82f, type = ActionType.SWIPE, durationMs = 380,
@@ -69,10 +70,6 @@ internal class HousingVisit(
         ?: throw VisitMismatch("找不到房屋表单底栏")
 }
 
-internal fun housingPendingPage(tree: UiTree): Boolean =
-    tree.nodes.any { it.visible && !it.editable && canonicalLabel(it.readableText).endsWith("房屋信息巡查走访任务") } &&
-        VisitContract(tree.packageName).pendingListSelected(tree)
-
 internal fun housingFormPublished(tree: UiTree): Boolean =
     tree.has("新增") && tree.has("走访记录") && tree.has("所有权人姓名") && tree.has("走访描述") &&
         !VisitContract(tree.packageName).loading(tree)
@@ -84,27 +81,6 @@ internal fun housingFormEvidence(tree: UiTree): VisitFormEvidence {
 }
 
 internal fun housingAddress(tree: UiTree): String = housingResidence(tree).ifEmpty { VisitContract.ADDRESS }
-
-internal fun sameHousingPage(before: UiTree, after: UiTree): Boolean {
-    if (before == after) return true
-    if (before.packageName != after.packageName || before.windowId != after.windowId) return false
-    if (!housingFormPublished(before) || !housingFormPublished(after)) return false
-    return try {
-        val contract = VisitContract(before.packageName)
-        fun controls(tree: UiTree) = tree.nodes.filter { it.editable || it.clickable || it.scrollable || it.selected || it.checked }
-        housingFormEvidence(before).matches(housingFormEvidence(after)) &&
-            contract.submit(before) == contract.submit(after) && controls(before) == controls(after)
-    } catch (_: VisitMismatch) { false }
-}
-
-internal fun housingVisitButton(tree: UiTree): UiNode? {
-    val contract = VisitContract(tree.packageName)
-    if (!housingPendingPage(tree) || contract.loading(tree)) return null
-    // The WebView can report a card under its fixed search bar as visible.
-    val searchBottom = tree.nodes.filter { it.visible && it.editable }.maxOfOrNull { it.bounds.bottom }
-    val tabsBottom = tree.exact("待办", true).single().bounds.bottom
-    return contract.visitButton(tree, visibleBelow = maxOf(tabsBottom, searchBottom ?: tabsBottom))
-}
 
 private val residenceLabel = Regex("""^住\s*所\s*地\s*址\s*(?:[：:]\s*(.*))?$""", RegexOption.DOT_MATCHES_ALL)
 

@@ -19,9 +19,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 internal fun CompletionVibrationSettingsCard(model: AppModel) {
     val mode by model.completionVibration.mode.collectAsStateWithLifecycle()
     val runtime by model.runtime.collectAsStateWithLifecycle()
-    val visit by model.privateModel.state.collectAsStateWithLifecycle()
-    val housing by model.privateModel.housingState.collectAsStateWithLifecycle()
-    val editable = runtime.status !in setOf(RunStatus.RUNNING, RunStatus.PAUSED) && !visit.active && !housing.active
+    val visitStates = VisitTask.entries.map { model.privateModel.visitState(it).collectAsStateWithLifecycle().value }
+    val editable = runtime.status !in setOf(RunStatus.RUNNING, RunStatus.PAUSED) && visitStates.none { it.active }
     val context = LocalContext.current
     var choosing by rememberSaveable { mutableStateOf(false) }
     fun preview(option: CompletionVibration) {

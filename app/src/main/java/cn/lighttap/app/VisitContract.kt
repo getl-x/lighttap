@@ -43,7 +43,8 @@ data class UiNode(
  * Never interpret an input's hint/description as its entered business value. */
 internal val UiNode.readableText: String get() = if (!editable && text.isBlank()) description else text
 private val controlBoundaries = setOf("待办", "已完成", "正常", "异常", "走访", "走访记录", "提交", "姓名", "身份证", "居住地址", "检查地址", "走访描述")
-private val staticFieldLabels = setOf("姓名", "身份证", "居住地址", "检查地址", "走访描述")
+private val staticFieldLabels = setOf("姓名", "身份证", "居住地址", "检查地址", "走访描述",
+    "组织机构名称", "地址", "机构名称", "机构地址", "同行检查人")
 private val recordProgress = Regex("[0-9]+/[0-9]+")
 private fun undecoratedLabel(text: String) = canonicalLabel(text).trim('*', '＊').removeSuffix("：").removeSuffix(":").trim('*', '＊')
 data class UiTree(val packageName: String, val windowId: Int, val nodes: List<UiNode>, internal val visibleList: Boolean = false) {
@@ -172,6 +173,7 @@ class VisitContract(val target: String) {
     fun value(field: UiNode) = if (field.showingHint) "" else field.text
     fun fieldValue(tree: UiTree, label: String) = value(field(tree, label))
     private fun staticBoundary(text: String): Boolean = controlBoundaries.any { isLabel(text, it) } ||
+        staticFieldLabels.any { isLabel(text, it) } ||
         recordProgress.matches(canonicalLabel(text)) || staticFieldLabels.any {
             canonicalLabel(text).startsWith("$it：") || canonicalLabel(text).startsWith("$it:")
         }
@@ -187,7 +189,7 @@ class VisitContract(val target: String) {
         if (texts.any { it.readableText.trim() != value }) return null
         return value.takeUnless(::staticBoundary)
     }
-    private fun staticValue(tree: UiTree, path: String, label: String): String {
+    internal fun staticValue(tree: UiTree, path: String, label: String): String {
         val nodes = tree.under(path)
         val prefix = Regex("^" + label.map { Regex.escape(it.toString()) }.joinToString("\\s*") + "\\s*[：:]\\s*(.+)$", RegexOption.DOT_MATCHES_ALL)
         val embedded = nodes.filterNot { it.editable }.mapNotNull { prefix.matchEntire(it.readableText.trim())?.groupValues?.get(1)?.trim() }.distinct()

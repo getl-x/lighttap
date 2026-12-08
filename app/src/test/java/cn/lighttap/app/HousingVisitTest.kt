@@ -35,8 +35,8 @@ class HousingVisitTest {
             UiNode("r/6", text = "走访", clickable = true, bounds = UiBox(210, 220, 310, 250)),
         )
         val tree = UiTree(PrivateModel.TARGET, 1, listOf(title) + records)
-        assertEquals("r/6", housingVisitButton(tree)?.path)
-        assertNull(housingVisitButton(tree.copy(nodes = records)))
+        assertEquals("r/6", VisitTask.HOUSING.visitButton(tree)?.path)
+        assertNull(VisitTask.HOUSING.visitButton(tree.copy(nodes = records)))
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -136,9 +136,9 @@ class HousingVisitTest {
             override fun submissionWaitMs(intervalMs: Long) = confirmedAt?.let { (intervalMs - (now() - it)).coerceAtLeast(0) } ?: 0
         }
         val surface = VisitSurfaceGuard()
-        val housing = HousingVisit(ui, surface, { _, _ -> error("The fixture fits without scrolling") })
+        val housing = AddressVisit(VisitTask.HOUSING, ui, surface, { _, _ -> error("The fixture fits without scrolling") })
         val driver = AndroidVisitDriver(ui, VisitChoiceVerifier { _, _ -> error("Unexpected population validation") }, fence, now,
-            housing = housing, debugControls = ui.takeIf { debugging })
+            addressVisit = housing, debugControls = ui.takeIf { debugging })
         val runner = VisitRunner(this, driver, now)
         runner.start(VisitSettings(targetPackage = ui.target, mode = VisitRunMode.COUNT, countText = "2"), VisitExecution.FORMAL)
         advanceUntilIdle()

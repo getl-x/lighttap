@@ -64,20 +64,20 @@ internal fun imageOcrRegion(button: UiBox, width: Int, height: Int): UiBox {
 
 /** Reacquire by meaning, with the existing exact record/value rules. Unrelated
  * countdown text may change during OCR; identity, window and target may not. */
-internal class ImageClickGuard(target: String, private val housing: Boolean = false) {
+internal class ImageClickGuard(target: String, private val task: VisitTask = VisitTask.POPULATION) {
     private val contract = VisitContract(target)
     fun reacquire(before: UiTree, expected: UiNode, after: UiTree, navigation: Boolean): UiNode {
         contract.target(before); contract.target(after)
         if (before.windowId != after.windowId) throw VisitMismatch("图像识别期间目标窗口变化，已暂停")
         // A newly published dialog/overlay or changed control geometry is not
         // an unrelated text refresh. Never click through such a transition.
-        if (!(if (housing) sameHousingPage(before, after) else sameVisitPage(before, after)))
+        if (!task.samePage(before, after))
             throw VisitMismatch("图像识别期间页面结构变化，已暂停")
         val original: UiNode
         val current: UiNode
-        if (navigation && housing) {
-            original = housingVisitButton(before) ?: throw VisitMismatch(VISIT_BUTTONS_MISSING)
-            current = housingVisitButton(after) ?: throw VisitMismatch(VISIT_BUTTONS_MISSING)
+        if (navigation && task.usesAddressForm) {
+            original = task.visitButton(before) ?: throw VisitMismatch(VISIT_BUTTONS_MISSING)
+            current = task.visitButton(after) ?: throw VisitMismatch(VISIT_BUTTONS_MISSING)
         } else if (navigation) {
             val old = contract.top(before)
             val fresh = contract.top(after)
@@ -85,9 +85,9 @@ internal class ImageClickGuard(target: String, private val housing: Boolean = fa
             original = before.node(old.actionPath); current = after.node(fresh.actionPath)
         } else {
             for (tree in listOf(before, after)) {
-                if (housing) {
-                    housingFormEvidence(tree)
-                    contract.verifyValues(tree, housingAddress(tree))
+                if (task.usesAddressForm) {
+                    task.formEvidence(tree)
+                    contract.verifyValues(tree, task.expectedAddress(tree))
                 } else {
                     contract.form(tree, null, visualFallback = true)
                     contract.verifyValues(tree)

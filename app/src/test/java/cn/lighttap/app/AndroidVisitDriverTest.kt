@@ -498,8 +498,8 @@ class AndroidVisitDriverTest {
                         ui.openVisit(tree, node)
                     }
                 }
-                val adapter = if (housing) HousingVisit(bridge, VisitSurfaceGuard(), { _, _ -> error("Unexpected swipe") }) else null
-                val driver = AndroidVisitDriver(bridge, VisitChoiceVerifier { _, _ -> }, Fence(), { testScheduler.currentTime }, housing = adapter)
+                val adapter = if (housing) AddressVisit(VisitTask.HOUSING, bridge, VisitSurfaceGuard(), { _, _ -> error("Unexpected swipe") }) else null
+                val driver = AndroidVisitDriver(bridge, VisitChoiceVerifier { _, _ -> }, Fence(), { testScheduler.currentTime }, addressVisit = adapter)
                 driver.execute(VisitStep.FIND_LIST)
                 if (sameWindow) {
                     driver.execute(VisitStep.OPEN_FORM)

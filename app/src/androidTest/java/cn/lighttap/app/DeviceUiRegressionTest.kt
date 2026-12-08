@@ -90,13 +90,13 @@ class DeviceUiRegressionTest {
         SystemClock.sleep(300)
     }
 
-    @Test fun bothVisitTabsShowStepRunFirstAndKeepFormalRunAvailable() {
+    @Test fun visitTabsShowStepRunFirstAndEnterpriseIsAlsoAvailableInDebug() {
         automation
         if (model.service.value == null) reconnectDeviceClickService(inst)
         waitFor("Service reconnects") { model.service.value != null }
         val local = model.privateModel
         val originalVerified = local.verified.value
-        val selected = local.housingSelected.value
+        val selected = local.selectedTask.value
         var activity: Activity? = null
         @Suppress("DEPRECATION")
         fun visibleOwnText(): List<String> {
@@ -140,11 +140,14 @@ class DeviceUiRegressionTest {
             main {
                 local.session.unlock()
                 local.verified.value = false
-                local.housingSelected.value = false
+                local.selectedTask.value = VisitTask.POPULATION
             }
             waitFor("Special tab is visible") { "专用" in visibleOwnText() }
             assertTrue(clickOwnText("专用"))
-            for (housing in listOf(false, true)) {
+            waitFor("All visit tabs are visible") { VisitTask.entries.all { task -> task.title in visibleOwnText() } }
+            for (task in VisitTask.entries) {
+                if (local.selectedTask.value != task) assertTrue(clickOwnText(task.title))
+                waitFor("${task.title} is selected") { local.selectedTask.value == task }
                 waitFor("Formal run action is visible") { "进入正式运行" in visibleOwnText() }
                 val labels = visibleOwnText()
                 val stepAction = labels.indexOf("进入逐步运行")
@@ -154,22 +157,25 @@ class DeviceUiRegressionTest {
                 assertTrue(labels.any { "间隔 ${local.settings.value.waitText} 秒" in it })
                 for (mode in listOf("逐步运行", "正式运行")) {
                     assertTrue(clickOwnText("进入$mode"))
-                    val title = if (housing) "房屋走访 · $mode" else mode
+                    val title = if (task == VisitTask.POPULATION) mode else "${task.title} · $mode"
                     waitFor("$title overlay is shown") { overlayHasTitle(title) }
                     main { local.controller?.stopAndHide() }
                 }
-                if (!housing) {
-                    assertTrue(clickOwnText("房屋走访"))
-                    waitFor("Housing tab is selected") { local.housingSelected.value }
-                }
             }
             assertTrue(clickOwnText("运行参数"))
-            waitFor("Housing exposes the shared cadence") { "两次提交最小间隔（秒）" in visibleOwnText() }
+            waitFor("Enterprise exposes the shared cadence") { "两次提交最小间隔（秒）" in visibleOwnText() }
+            main { local.unlock(VisitAccess.DEBUG) }
+            waitFor("Debug tab is visible") { "调试" in visibleOwnText() }
+            assertTrue(clickOwnText("返回"))
+            waitFor("Enterprise debug controls are visible") { listOf("企业走访", "进入自动调试").all { it in visibleOwnText() } }
+            if (local.selectedTask.value != VisitTask.ENTERPRISE) assertTrue(clickOwnText("企业走访"))
+            assertTrue(clickOwnText("进入自动调试"))
+            waitFor("Enterprise debug overlay is shown") { overlayHasTitle("企业走访 · 自动调试") }
         } finally {
             main {
                 local.controller?.stopAndHide()
                 local.verified.value = originalVerified
-                local.housingSelected.value = selected
+                local.selectedTask.value = selected
                 local.session.lock()
                 activity?.finish()
             }

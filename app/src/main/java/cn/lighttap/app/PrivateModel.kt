@@ -59,25 +59,19 @@ class PrivateModel(private val context: Context) {
     val settings = MutableStateFlow(formalSettings.value)
     private var settingsAccess = VisitAccess.FORMAL
     private val settingsSlot get() = if (settingsAccess == VisitAccess.DEBUG) debugSettings else formalSettings
-    val state = MutableStateFlow(VisitState())
-    internal val housingState = MutableStateFlow(VisitState())
-    internal val housingSelected = MutableStateFlow(false)
-    internal val visitActive get() = state.value.active || housingState.value.active
-    val probeResult = MutableStateFlow("尚未进行只读检查")
-    internal val housingProbeResult = MutableStateFlow("尚未进行只读检查")
+    private val visitStates = VisitTask.entries.associateWith { MutableStateFlow(VisitState()) }
+    internal fun visitState(task: VisitTask) = visitStates.getValue(task)
+    val state = visitState(VisitTask.POPULATION)
+    internal val selectedTask = MutableStateFlow(VisitTask.POPULATION)
+    internal val visitActive get() = visitStates.values.any { it.value.active }
+    private val probeResults = VisitTask.entries.associateWith { MutableStateFlow("尚未进行只读检查") }
+    internal fun probeResult(task: VisitTask) = probeResults.getValue(task)
     val verified = MutableStateFlow(preferences.getBoolean(settings.value.recognition.confirmationKey, false))
     val storageError = MutableStateFlow(formalSettings.error)
     val saving = MutableStateFlow(false)
-    val history = MutableStateFlow<List<VisitHistoryEntry>>(emptyList())
-    internal val housingHistory = MutableStateFlow<List<VisitHistoryEntry>>(emptyList())
-    private val debugHistory = MutableStateFlow<List<VisitHistoryEntry>>(emptyList())
-    private val debugHousingHistory = MutableStateFlow<List<VisitHistoryEntry>>(emptyList())
-    internal fun visitHistory(housing: Boolean, debugging: Boolean) = when {
-        debugging && housing -> debugHousingHistory
-        debugging -> debugHistory
-        housing -> housingHistory
-        else -> history
-    }
+    private val histories = VisitTask.entries.associateWith { MutableStateFlow<List<VisitHistoryEntry>>(emptyList()) }
+    private val debugHistories = VisitTask.entries.associateWith { MutableStateFlow<List<VisitHistoryEntry>>(emptyList()) }
+    internal fun visitHistory(task: VisitTask, debugging: Boolean) = (if (debugging) debugHistories else histories).getValue(task)
     private val settingsScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val debugLog = VisitDebugLog(File(context.noBackupFilesDir, "visit_debug"), settingsScope,
         elapsedTime = { SystemClock.elapsedRealtime() })
@@ -107,16 +101,16 @@ class PrivateModel(private val context: Context) {
             }
         }
     }
-    internal fun record(previous: VisitState, current: VisitState, housing: Boolean = false) {
+    internal fun record(previous: VisitState, current: VisitState, task: VisitTask) {
         // No tree, field values, record identity or screenshots enter this bounded in-memory log.
         if (previous.status == current.status && previous.lastStep == current.lastStep && previous.rounds == current.rounds) return
-        val events = visitHistory(housing, current.debugging)
+        val events = visitHistory(task, current.debugging)
         events.value = (events.value + VisitHistoryEntry(System.currentTimeMillis(), current.rounds, current.step.label(current.debugging), current.message)).takeLast(30)
     }
     @Suppress("DEPRECATION")
     internal suspend fun prepareDebugExport(): String {
-        val housing = housingSelected.value
-        val current = if (housing) housingState.value else state.value
+        val task = selectedTask.value
+        val current = visitState(task).value
         val screen = context.appModel.screen.value
         val targetInfo = runCatching { context.packageManager.getPackageInfo(TARGET, 0) }.getOrNull()
         val environment = JSONObject().put("appVersion", BuildConfig.VERSION_NAME).put("appVersionCode", BuildConfig.VERSION_CODE)
@@ -126,7 +120,7 @@ class PrivateModel(private val context: Context) {
             .put("displayDensityDpi", context.resources.displayMetrics.densityDpi)
             .put("targetVersion", targetInfo?.versionName ?: JSONObject.NULL)
             .put("recognitionMode", settings.value.recognition.name)
-            .put("visitTask", if (housing) "housing" else "population")
+            .put("visitTask", task.id)
             .put("serviceConnected", controller != null).put("status", current.status.name).put("step", current.step.name)
             .put("execution", current.execution.name).put("rounds", current.rounds).put("pendingSubmission", current.pendingSubmission)
             .put("debugRun", current.debugging)
@@ -178,8 +172,7 @@ class PrivateModel(private val context: Context) {
             settings.value = settingsSlot.value
             storageError.value = settingsSlot.error
             saving.value = settingsSlot.saving
-            probeResult.value = "尚未进行只读检查"
-            housingProbeResult.value = "尚未进行只读检查"
+            probeResults.values.forEach { it.value = "尚未进行只读检查" }
         }
         session.unlock(access)
         val service = context.appModel.service.value
@@ -234,43 +227,39 @@ class PrivateController internal constructor(
     private val foreground = VisitForegroundGate(service, PrivateModel.TARGET) {
         colorOsPrompt.handle { activeState.value.busy && model.session.access.value == access }
     }
-    private val nativeBridge = AndroidUiBridge(service, PrivateModel.TARGET, optimizeListNavigation = true,
-        foreground = foreground) { overlay.bounds() }
     private val ocr = AndroidImageRecognition(service)
-    private val imageBridge = AndroidImageVisitUiAccess(service, nativeBridge, surface, model.debugLog, ocr = ocr)
-    private val housingBridge = AndroidUiBridge(
-        service, PrivateModel.TARGET, visitButton = ::housingVisitButton, navigationReadTimeoutMs = HOUSING_LIST_READ_TIMEOUT_MS,
-        samePage = ::sameHousingPage, optimizeListNavigation = true, foreground = foreground,
-    ) { overlay.bounds() }
-    private val housingImageBridge = AndroidImageVisitUiAccess(service, housingBridge, surface, model.debugLog, housing = true, ocr = ocr)
+    private val nativeBridges = VisitTask.entries.associateWith { task ->
+        AndroidUiBridge(service, PrivateModel.TARGET, visitButton = task::visitButton, navigationReadTimeoutMs = task.listReadTimeoutMs,
+            samePage = task::samePage, optimizeListNavigation = true, foreground = foreground) { overlay.bounds() }
+    }
+    private val imageBridges = nativeBridges.mapValues { (task, native) ->
+        AndroidImageVisitUiAccess(service, native, surface, model.debugLog, task, ocr)
+    }
     private fun visitBridge(native: VisitUiAccess, images: VisitUiAccess) =
         DiagnosedVisitUiAccess(SelectedVisitUiAccess({ model.settings.value.recognition },
             SurfaceVisitUiAccess(native, surface), images), model.debugLog) { SystemClock.elapsedRealtime() }
     private val vision = AndroidChoiceVision(service, surface)
-    private val driver = AndroidVisitDriver(visitBridge(nativeBridge, imageBridge), vision, fence, { SystemClock.elapsedRealtime() },
-        model.debugLog, debugControls = if (debugging) SurfaceVisitUiAccess(nativeBridge, surface) else null) {
-        if (shown && !housingArmed) overlay.prepare(runner.state.value, mode)
+    private val drivers = nativeBridges.mapValues { (task, native) ->
+        val addressVisit = if (task.usesAddressForm) AddressVisit(task, native, surface, gesture = { tree, point ->
+            native.gestureIfTarget(tree, point) ?: throw VisitReadPending("执行前目标窗口暂不可读取")
+        }, recheck = { attempt -> foreground.afterRecheck { attempt() } }) else null
+        AndroidVisitDriver(visitBridge(native, imageBridges.getValue(task)), vision, fence, SystemClock::elapsedRealtime,
+            model.debugLog, addressVisit, debugControls = if (debugging) SurfaceVisitUiAccess(native, surface) else null) {
+            prepareOverlay(task)
+        }
     }
-    private val housingDriver = AndroidVisitDriver(visitBridge(housingBridge, housingImageBridge), vision, fence, { SystemClock.elapsedRealtime() },
-        model.debugLog, housing = HousingVisit(housingBridge, surface, gesture = { tree, point ->
-            housingBridge.gestureIfTarget(tree, point) ?: throw VisitReadPending("执行前目标窗口暂不可读取")
-        }, recheck = { attempt -> foreground.afterRecheck { attempt() } }),
-        debugControls = if (debugging) SurfaceVisitUiAccess(housingBridge, surface) else null) {
-        if (shown && housingArmed) overlay.prepare(housingRunner.state.value, mode)
-    }
-    private val runner: VisitRunner = createRunner(driver)
-    private val housingRunner: VisitRunner = createRunner(housingDriver)
+    private val runners: Map<VisitTask, VisitRunner> = drivers.mapValues { createRunner(it.value) }
     private fun createRunner(driver: VisitDriver) = VisitRunner(scope, driver, { SystemClock.elapsedRealtime() }, { notifyPause() },
         { if (!debugging) model.confirmTest() },
         onCompleted = { vibration.complete(service.appModel.completionVibration.mode.value) }, diagnostics = model.debugLog)
     private var mode = VisitExecution.FORMAL
-    internal var housingArmed = false
+    internal var armedTask = VisitTask.POPULATION
         private set
-    private val currentRunner get() = if (housingArmed) housingRunner else runner
-    private val currentDriver get() = if (housingArmed) housingDriver else driver
-    private val visitActive get() = runner.state.value.active || housingRunner.state.value.active
-    private val activeState = combine(runner.state, housingRunner.state) { population, housing ->
-        if (housing.active) housing else population
+    private val currentRunner get() = runners.getValue(armedTask)
+    private val currentDriver get() = drivers.getValue(armedTask)
+    private val visitActive get() = runners.values.any { it.state.value.active }
+    private val activeState = combine(runners.values.map { it.state }) { states ->
+        states.firstOrNull { it.active } ?: states.first()
     }.stateIn(scope, SharingStarted.Eagerly, VisitState())
     private var shown = false
     private var warming: Job? = null
@@ -279,7 +268,7 @@ class PrivateController internal constructor(
         warming = scope.launch {
             val started = SystemClock.elapsedRealtime()
             try {
-                imageBridge.warmUp()
+                ocr.warmUp()
                 model.debugLog.record(VisitDebugEvent(VisitDebugKind.MODEL_WARMUP,
                     durationMs = SystemClock.elapsedRealtime() - started, ok = true))
             } catch (error: CancellationException) { throw error }
@@ -291,13 +280,13 @@ class PrivateController internal constructor(
     }
     private val probeCheck = ReadOnlyProbe(scope, { message ->
         overlay.setProbing(message == "正在只读检查，未执行操作")
-        (if (housingArmed) model.housingProbeResult else model.probeResult).value = message
+        model.probeResult(armedTask).value = message
         model.debugLog.record(VisitDebugEvent(VisitDebugKind.PROBE, reason = message))
         if (shown) overlay.render(currentRunner.state.value.copy(message = message), mode)
-    }, { service.notice(it) }, timeoutMs = { if (housingArmed) 35_000L else 20_000L }, read = {
+    }, { service.notice(it) }, timeoutMs = { if (armedTask.usesAddressForm) 35_000L else 20_000L }, read = {
         val result = currentDriver.probe()
         if (model.settings.value.recognition == VisitRecognition.IMAGE) {
-            (if (housingArmed) housingImageBridge else imageBridge).probe()
+            imageBridges.getValue(armedTask).probe()
             "按钮定位可用；未填写、未点击、未提交"
         } else result
     })
@@ -305,8 +294,7 @@ class PrivateController internal constructor(
     val recognitionTitle get() = if (model.settings.value.recognition == VisitRecognition.IMAGE) "图像备用" else "控件识别"
     init {
         scope.launchVisitRunReminder(activeState, remind = { vibration.remind() }, cancelReminder = { vibration.cancelRunReminder() })
-        observeRunner(runner, model.state, housing = false)
-        observeRunner(housingRunner, model.housingState, housing = true)
+        runners.forEach { (task, runner) -> observeRunner(task, runner) }
         scope.launch {
             activeState.map { it.busy }.distinctUntilChanged().collectLatest { busy ->
                 if (busy) screenAwake.holdWhileRunning()
@@ -336,18 +324,22 @@ class PrivateController internal constructor(
             }
         }
     }
-    private fun observeRunner(runner: VisitRunner, destination: MutableStateFlow<VisitState>, housing: Boolean) {
+    private suspend fun prepareOverlay(task: VisitTask) {
+        if (shown && task == armedTask) overlay.prepare(currentRunner.state.value, mode)
+    }
+    private fun observeRunner(task: VisitTask, runner: VisitRunner) {
+        val destination = model.visitState(task)
         scope.launch { runner.state.collect { state ->
-            model.record(destination.value, state, housing)
+            model.record(destination.value, state, task)
             destination.value = state
-            if (shown && housing == housingArmed) overlay.render(state, mode)
+            if (shown && task == armedTask) overlay.render(state, mode)
         } }
     }
     private fun authorized(): Boolean {
         if (model.session.access.value != access) { service.notice("请先打开对应页面"); return false }
         return true
     }
-    fun arm(execution: VisitExecution, housing: Boolean = false) {
+    internal fun arm(execution: VisitExecution, task: VisitTask = VisitTask.POPULATION) {
         if (model.runtimeCacheBusy.value) return
         if (!authorized()) return
         warmImageRecognition()
@@ -359,12 +351,12 @@ class PrivateController internal constructor(
         val error = model.settings.value.error(debugging) ?: model.storageError.value
         if (error != null) { service.notice(error); return }
         if (!runCatching { service.packageManager.getApplicationInfo(PrivateModel.TARGET, 0) }.isSuccess) { service.notice("未发现已绑定的目标应用"); return }
-        if ((if (housing) housingDriver else driver).otherTaskPending) {
+        if (drivers.getValue(task).otherTaskPending) {
             service.notice("请回到原走访任务确认上次提交结果")
             return
         }
-        if (housingArmed != housing) overlay.clear()
-        housingArmed = housing
+        if (armedTask != task) overlay.clear()
+        armedTask = task
         mode = execution
         service.hideOverlay()
         shown = true
@@ -408,23 +400,21 @@ class PrivateController internal constructor(
 
     fun stop() { currentRunner.stop(); probeCheck.stop() }
 
-    fun clearRuntimeCache(housing: Boolean = housingArmed) {
+    internal fun clearRuntimeCache(task: VisitTask = armedTask) {
         if (model.runtimeCacheBusy.value) return
-        val other = if (housing) runner else housingRunner
-        val selectedDriver = if (housing) housingDriver else driver
-        if (other.state.value.active || selectedDriver.otherTaskPending) {
+        if (runners.any { (otherTask, runner) -> otherTask != task && runner.state.value.active } || drivers.getValue(task).otherTaskPending) {
             service.notice("请先处理另一项走访任务")
             return
         }
-        val selected = if (housing) housingRunner else runner
+        val selected = runners.getValue(task)
         model.runtimeCacheBusy.value = true
         probeCheck.stop()
         scope.launch {
             try {
                 selected.clearRuntime()
                 warming?.cancelAndJoin(); warming = null
-                housingImageBridge.discardSubmit()
-                imageBridge.clearRuntime()
+                imageBridges.values.forEach { it.discardSubmit() }
+                ocr.clearRuntime()
                 if (Build.VERSION.SDK_INT >= 33) service.clearCache()
             } finally { model.runtimeCacheBusy.value = false }
         }
@@ -438,14 +428,14 @@ class PrivateController internal constructor(
         vibration.remindBeforeBreak()
     }
     fun openPanel() {
-        model.housingSelected.value = housingArmed
+        model.selectedTask.value = armedTask
         pause("已返回设置页，请查看后手动继续")
         service.openSettings(privatePanel = true)
     }
     fun disconnect() {
         stopAndHide(); workReminder.detach()
         screenAwake.release()
-        scope.launch(NonCancellable + Dispatchers.IO) { imageBridge.close() }
+        scope.launch(NonCancellable + Dispatchers.IO) { ocr.close() }
         scope.cancel()
     }
     private fun notifyPause() {
