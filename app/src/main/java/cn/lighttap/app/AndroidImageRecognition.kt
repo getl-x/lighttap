@@ -263,6 +263,8 @@ internal class AndroidImageVisitUiAccess(
     private suspend fun tap(tree: UiTree, box: UiBox) {
         if (service.getSystemService(KeyguardManager::class.java).isKeyguardLocked ||
             !service.getSystemService(PowerManager::class.java).isInteractive) throw VisitPreActionMismatch("屏幕锁定或关闭，任务已暂停")
+        try { requireVisitForeground(service, target) }
+        catch (error: VisitMismatch) { throw VisitPreActionMismatch(error.reason) }
         @Suppress("DEPRECATION")
         val root = service.rootInActiveWindow ?: throw VisitPreActionMismatch("执行前界面不可读")
         try {
@@ -270,7 +272,7 @@ internal class AndroidImageVisitUiAccess(
                 throw VisitPreActionMismatch("执行前目标窗口已变化")
         } finally { @Suppress("DEPRECATION") root.recycle() }
         currentCoroutineContext().ensureActive()
-        dispatchVisitGesture(service, box) { lastClickDispatchMs = it }
+        dispatchVisitGesture(service, tree.windowId, box) { lastClickDispatchMs = it }
     }
     suspend fun close() { prepared = null; ocr.close() }
     suspend fun clearRuntime() { prepared = null; ocr.clearRuntime() }

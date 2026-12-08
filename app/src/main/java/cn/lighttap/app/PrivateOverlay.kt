@@ -183,12 +183,20 @@ class PrivateOverlay(private val service: ClickAccessibilityService, private val
         val width = minOf(dp(254), (screen?.width ?: service.resources.displayMetrics.widthPixels) - dp(16)).coerceAtLeast(1)
         val height = (screen?.height ?: service.resources.displayMetrics.heightPixels) - dp(80)
         val window = object : ScrollView(service) {
+            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                    service.onVisitTouch(event.eventTime)
+                    return false
+                }
+                return super.dispatchTouchEvent(event)
+            }
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(height.coerceAtLeast(1), MeasureSpec.AT_MOST))
             }
         }.apply { isFillViewport = false; addView(layout); visibility = if (suppressed) View.INVISIBLE else View.VISIBLE }
         val params = WindowManager.LayoutParams(width, -2, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
                 (if (suppressed) WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else 0), PixelFormat.TRANSLUCENT)
             .apply { gravity = Gravity.TOP or Gravity.LEFT; x = dp(8); y = dp(28) }
         view = window

@@ -12,6 +12,7 @@ import android.content.res.Configuration
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import android.view.KeyEvent
@@ -28,6 +29,7 @@ class ClickAccessibilityService : AccessibilityService() {
     private lateinit var overlay: OverlayController
     private var connected = false
     private val capturedVolumeKeys = mutableSetOf<Int>()
+    private val visitTouch = VisitTouchGuard(SystemClock::uptimeMillis)
     private val model get() = appModel
     private val displayManager get() = getSystemService(DisplayManager::class.java)
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -154,11 +156,17 @@ class ClickAccessibilityService : AccessibilityService() {
     }
     fun notice(text: String) { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
     private fun interrupt(message: String) { if (connected) { engine.fail(message); model.privateModel.controller?.pause(message, error = true) } }
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) model.privateModel.controller?.foregroundChanged(event.packageName?.toString().orEmpty())
+    // Notifications, keyboards and popups can publish window events without taking focus from the app.
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    internal suspend fun <T> duringVisitGesture(action: suspend () -> T): T = visitTouch.duringGesture(action)
+    internal fun onVisitTouch(eventTime: Long) {
+        if (connected && !visitTouch.isGenerated(eventTime)) model.privateModel.controller?.pause("检测到手动触屏，已暂停")
     }
     override fun onTaskRemoved(rootIntent: Intent?) { model.privateModel.clearTask(); super.onTaskRemoved(rootIntent) }
-    override fun onInterrupt() { interrupt("无障碍服务被中断，任务已停止") }
+    override fun onInterrupt() {
+        // Android can interrupt accessibility feedback while the service is still connected.
+        if (connected) engine.fail("无障碍服务被中断，任务已停止")
+    }
     override fun onUnbind(intent: Intent?): Boolean { disconnect(); return super.onUnbind(intent) }
     override fun onDestroy() { disconnect(); super.onDestroy() }
     private fun disconnect() {

@@ -15,7 +15,10 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import java.time.LocalDateTime
 import java.io.File
@@ -155,6 +158,7 @@ class PrivateController(private val service: ClickAccessibilityService, private 
     private val overlay = PrivateOverlay(service, this)
     private val workReminder = WorkReminderDisplay(service)
     private val vibration = service.appModel.vibration
+    private val screenAwake = VisitScreenAwake(service)
     private val surface = VisitSurfaceGuard(conceal = { areas ->
         withContext(Dispatchers.Main.immediate) {
             val covered = areas.any { area -> overlay.bounds()?.intersects(area) == true || workReminder.bounds()?.intersects(area) == true }
@@ -181,8 +185,11 @@ class PrivateController(private val service: ClickAccessibilityService, private 
     private val driver = AndroidVisitDriver(visitBridge(nativeBridge, imageBridge), vision, fence, { SystemClock.elapsedRealtime() }, model.debugLog) {
         if (shown && !housingArmed) overlay.prepare(runner.state.value, mode)
     }
+    private val housingGestures = AndroidTapDispatcher(service)
     private val housingDriver = AndroidVisitDriver(visitBridge(housingBridge, housingImageBridge), vision, fence, { SystemClock.elapsedRealtime() },
-        model.debugLog, housing = HousingVisit(housingBridge, surface, AndroidTapDispatcher(service))) {
+        model.debugLog, housing = HousingVisit(housingBridge, surface, TapDispatcher { points ->
+            service.duringVisitGesture { housingGestures.tap(points) }
+        })) {
         if (shown && housingArmed) overlay.prepare(housingRunner.state.value, mode)
     }
     private val runner: VisitRunner = createRunner(driver)
@@ -233,6 +240,23 @@ class PrivateController(private val service: ClickAccessibilityService, private 
         scope.launchVisitRunReminder(activeState, remind = { vibration.remind() }, cancelReminder = { vibration.cancelRunReminder() })
         observeRunner(runner, model.state, housing = false)
         observeRunner(housingRunner, model.housingState, housing = true)
+        scope.launch {
+            activeState.map { it.busy }.distinctUntilChanged().collectLatest { busy ->
+                if (busy) screenAwake.holdWhileRunning()
+            }
+        }
+        scope.launch {
+            activeState.map { it.busy }.distinctUntilChanged().collectLatest { busy ->
+                if (!busy) return@collectLatest
+                while (isActive) {
+                    if (confirmVisitForeground(service, PrivateModel.TARGET) == VisitForeground.OTHER_APP) {
+                        pause(VISIT_FOREGROUND_LOST, error = true)
+                        break
+                    }
+                    delay(750)
+                }
+            }
+        }
         scope.launch {
             while (isActive) {
                 model.weekdayReminder.claim(LocalDateTime.now(), activeState.value)?.let { event ->
@@ -346,15 +370,9 @@ class PrivateController(private val service: ClickAccessibilityService, private 
         pause("已返回设置页，请查看后手动继续")
         service.openSettings(privatePanel = true)
     }
-    fun foregroundChanged(packageName: String) {
-        if (currentRunner.state.value.busy &&
-            packageName.isNotBlank() && packageName != PrivateModel.TARGET && packageName != service.packageName) {
-            val inputMethod = service.getSystemService(android.view.inputmethod.InputMethodManager::class.java).enabledInputMethodList.any { it.packageName == packageName }
-            if (!inputMethod) pause("前台应用变化，已暂停，请查看", error = true)
-        }
-    }
     fun disconnect() {
         stopAndHide(); workReminder.detach()
+        screenAwake.release()
         scope.launch(NonCancellable + Dispatchers.IO) { imageBridge.close() }
         scope.cancel()
     }

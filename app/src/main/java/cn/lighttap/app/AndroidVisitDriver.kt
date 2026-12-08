@@ -206,7 +206,19 @@ class AndroidVisitDriver internal constructor(
             scrolls = 0
             retryOpening = false; opening = true; openingAt = now()
             try {
-                if (button != null) openVisitControl(tree, button)
+                if (button != null) {
+                    try {
+                        openVisitControl(tree, button)
+                    } catch (changed: VisitPreActionMismatch) {
+                        if (prepared == null || !pendingListSelected(tree)) throw changed
+                        // The cached visible row can shift as WebView refreshes. Only a
+                        // proven undelivered action may reselect on the same pending list.
+                        val fresh = readList()
+                        if (fresh.windowId != tree.windowId || !pendingListSelected(fresh) || contract.loading(fresh)) throw changed
+                        val refreshedButton = visitButton(fresh) ?: throw changed
+                        openVisitControl(fresh, refreshedButton)
+                    }
+                }
                 else bridge.openVisitImage(tree, checkNotNull(image))
             } catch (e: VisitMismatch) {
                 if (e is VisitNavigationRejected || e is VisitPreActionMismatch) { opening = false; retryOpening = true }

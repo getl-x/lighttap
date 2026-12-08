@@ -442,6 +442,47 @@ class AndroidVisitDriverTest {
         assertEquals(listOf("走访"), ui.actions)
     }
 
+    @Test fun refreshBeforeNavigationCanReselectOnlyOnTheSamePendingList() = runTest {
+        for (housing in listOf(false, true)) {
+            for (sameWindow in listOf(false, true)) {
+                val ui = Ui { testScheduler.currentTime }
+                val base = listTree().let { page ->
+                    page.copy(visibleList = true, nodes = page.nodes + if (housing) {
+                        listOf(UiNode("r/title", text = "房屋信息巡查走访任务"))
+                    } else emptyList())
+                }
+                ui.listOverride = base
+                val refreshed = base.copy(windowId = if (sameWindow) base.windowId else 9,
+                    nodes = base.nodes.map { if (it.text in setOf("走访记录", "走访")) it.copy(path = it.path + "-refreshed") else it })
+                val attempts = mutableListOf<String>()
+                val bridge = object : VisitUiAccess by ui {
+                    override suspend fun captureVisitList() = ui.capture()
+                    override suspend fun openVisit(tree: UiTree, node: UiNode) {
+                        attempts += node.path
+                        if (attempts.size == 1) {
+                            ui.listOverride = refreshed
+                            throw VisitPreActionMismatch("执行前页面发生变化，已暂停")
+                        }
+                        ui.openVisit(tree, node)
+                    }
+                }
+                val adapter = if (housing) HousingVisit(bridge, VisitSurfaceGuard(), TapDispatcher { false }) else null
+                val driver = AndroidVisitDriver(bridge, VisitChoiceVerifier { _, _ -> }, Fence(), { testScheduler.currentTime }, housing = adapter)
+                driver.execute(VisitStep.FIND_LIST)
+                if (sameWindow) {
+                    driver.execute(VisitStep.OPEN_FORM)
+                    assertEquals(listOf("r/2/5", "r/2/5-refreshed"), attempts)
+                    assertEquals(listOf("走访"), ui.actions)
+                } else {
+                    try { driver.execute(VisitStep.OPEN_FORM); fail("A changed window must not be tapped") }
+                    catch (_: VisitPreActionMismatch) { }
+                    assertEquals(listOf("r/2/5"), attempts)
+                    assertTrue(ui.actions.isEmpty())
+                }
+            }
+        }
+    }
+
     @Test fun screenshotFallbackLetsTheRunnerEnterAndReturnWithNoReadableListNodes() = runTest {
         val clock = { testScheduler.currentTime }
         val ui = Ui(clock)
