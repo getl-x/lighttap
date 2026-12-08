@@ -9,7 +9,8 @@ internal const val HOUSING_LIST_READ_TIMEOUT_MS = 15_000L
 internal class HousingVisit(
     private val bridge: VisitUiAccess,
     private val surface: VisitSurfaceGuard,
-    private val gestures: TapDispatcher,
+    private val gesture: suspend (UiTree, ClickPoint) -> Unit,
+    private val recheck: suspend (suspend () -> Unit) -> Unit = { it() },
 ) {
     private val observations = VisitObservation(capture = bridge::capture)
 
@@ -54,11 +55,13 @@ internal class HousingVisit(
         val swipe = ClickPoint(0, x, box.top + height * .82f, type = ActionType.SWIPE, durationMs = 380,
             endY = box.top + height * .22f)
         surface.clear(listOf(box)) {
-            val fresh = observations.read()
-            checkForm(fresh)
-            val current = fresh.node(container.path)
-            if (current != container || viewport(fresh, current) != box) throw VisitMismatch("表单滚动区域已变化")
-            if (!gestures.tap(listOf(swipe))) throw VisitMismatch("未能滚动到走访描述")
+            recheck {
+                val fresh = bridge.capture()
+                checkForm(fresh)
+                val current = fresh.node(container.path)
+                if (current != container || viewport(fresh, current) != box) throw VisitMismatch("表单滚动区域已变化")
+                gesture(fresh, swipe)
+            }
         }
     }
 

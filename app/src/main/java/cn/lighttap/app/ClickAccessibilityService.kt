@@ -16,6 +16,7 @@ import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
 import kotlinx.coroutines.*
@@ -39,7 +40,13 @@ class ClickAccessibilityService : AccessibilityService() {
     }
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_SCREEN_OFF || intent?.action == Intent.ACTION_SHUTDOWN) interrupt("屏幕已关闭，任务已停止")
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> if (connected) {
+                    engine.fail("屏幕已关闭，任务已停止")
+                    model.privateModel.controller?.pauseForScreenOff()
+                }
+                Intent.ACTION_SHUTDOWN -> interrupt("屏幕已关闭，任务已停止")
+            }
         }
     }
     override fun onServiceConnected() {
@@ -159,8 +166,10 @@ class ClickAccessibilityService : AccessibilityService() {
     // Notifications, keyboards and popups can publish window events without taking focus from the app.
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
     internal suspend fun <T> duringVisitGesture(action: suspend () -> T): T = visitTouch.duringGesture(action)
-    internal fun onVisitTouch(eventTime: Long) {
-        if (connected && !visitTouch.isGenerated(eventTime)) model.privateModel.controller?.pause("检测到手动触屏，已暂停")
+    internal fun onVisitTouch(event: MotionEvent) {
+        if (connected && !visitTouch.isGenerated(event.eventTime, event.deviceId, event.flags,
+                event.getToolType(0) == MotionEvent.TOOL_TYPE_UNKNOWN))
+            model.privateModel.controller?.pause("检测到手动触屏，已暂停")
     }
     override fun onTaskRemoved(rootIntent: Intent?) { model.privateModel.clearTask(); super.onTaskRemoved(rootIntent) }
     override fun onInterrupt() {

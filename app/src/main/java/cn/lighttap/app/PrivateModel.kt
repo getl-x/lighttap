@@ -139,9 +139,9 @@ class PrivateModel(private val context: Context) {
         settingsQueue.trySend(updated)
         if (updated.recognition == VisitRecognition.IMAGE) controller?.warmImageRecognition()
     }
-    fun connect(service: ClickAccessibilityService) {
+    internal fun connect(service: ClickAccessibilityService, fence: VisitSubmissionFence = AndroidSubmissionFence(service)) {
         controller?.disconnect()
-        controller = PrivateController(service, this)
+        controller = PrivateController(service, this, fence)
     }
     fun disconnect() { controller?.disconnect(); controller = null }
     fun clearTask() { controller?.stopAndHide(); session.lock() }
@@ -153,7 +153,9 @@ class PrivateModel(private val context: Context) {
     companion object { const val TARGET = "cn.dreamdt.axchat.mztimsc" }
 }
 data class VisitHistoryEntry(val timeMs: Long, val rounds: Long, val step: String, val message: String)
-class PrivateController(private val service: ClickAccessibilityService, private val model: PrivateModel) {
+class PrivateController internal constructor(
+    private val service: ClickAccessibilityService, private val model: PrivateModel, fence: VisitSubmissionFence,
+) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val overlay = PrivateOverlay(service, this)
     private val workReminder = WorkReminderDisplay(service)
@@ -169,27 +171,27 @@ class PrivateController(private val service: ClickAccessibilityService, private 
             covered
         }
     }, restore = { withContext(Dispatchers.Main.immediate) { overlay.suppress(false); workReminder.suppress(false) } })
-    private val nativeBridge = AndroidUiBridge(service, PrivateModel.TARGET, optimizeListNavigation = true) { overlay.bounds() }
+    private val foreground = VisitForegroundGate(service, PrivateModel.TARGET)
+    private val nativeBridge = AndroidUiBridge(service, PrivateModel.TARGET, optimizeListNavigation = true,
+        foreground = foreground) { overlay.bounds() }
     private val ocr = AndroidImageRecognition(service)
     private val imageBridge = AndroidImageVisitUiAccess(service, nativeBridge, surface, model.debugLog, ocr = ocr)
     private val housingBridge = AndroidUiBridge(
         service, PrivateModel.TARGET, visitButton = ::housingVisitButton, navigationReadTimeoutMs = HOUSING_LIST_READ_TIMEOUT_MS,
-        samePage = ::sameHousingPage, optimizeListNavigation = true,
+        samePage = ::sameHousingPage, optimizeListNavigation = true, foreground = foreground,
     ) { overlay.bounds() }
     private val housingImageBridge = AndroidImageVisitUiAccess(service, housingBridge, surface, model.debugLog, housing = true, ocr = ocr)
     private fun visitBridge(native: VisitUiAccess, images: VisitUiAccess) =
         DiagnosedVisitUiAccess(SelectedVisitUiAccess({ model.settings.value.recognition },
             SurfaceVisitUiAccess(native, surface), images), model.debugLog) { SystemClock.elapsedRealtime() }
-    private val fence = AndroidSubmissionFence(service)
     private val vision = AndroidChoiceVision(service, surface)
     private val driver = AndroidVisitDriver(visitBridge(nativeBridge, imageBridge), vision, fence, { SystemClock.elapsedRealtime() }, model.debugLog) {
         if (shown && !housingArmed) overlay.prepare(runner.state.value, mode)
     }
-    private val housingGestures = AndroidTapDispatcher(service)
     private val housingDriver = AndroidVisitDriver(visitBridge(housingBridge, housingImageBridge), vision, fence, { SystemClock.elapsedRealtime() },
-        model.debugLog, housing = HousingVisit(housingBridge, surface, TapDispatcher { points ->
-            service.duringVisitGesture { housingGestures.tap(points) }
-        })) {
+        model.debugLog, housing = HousingVisit(housingBridge, surface, gesture = { tree, point ->
+            housingBridge.gestureIfTarget(tree, point) ?: throw VisitReadPending("执行前目标窗口暂不可读取")
+        }, recheck = { attempt -> foreground.afterRecheck { attempt() } })) {
         if (shown && housingArmed) overlay.prepare(housingRunner.state.value, mode)
     }
     private val runner: VisitRunner = createRunner(driver)
@@ -249,7 +251,7 @@ class PrivateController(private val service: ClickAccessibilityService, private 
             activeState.map { it.busy }.distinctUntilChanged().collectLatest { busy ->
                 if (!busy) return@collectLatest
                 while (isActive) {
-                    if (confirmVisitForeground(service, PrivateModel.TARGET) == VisitForeground.OTHER_APP) {
+                    if (foreground.confirm() == VisitForeground.OTHER_APP) {
                         pause(VISIT_FOREGROUND_LOST, error = true)
                         break
                     }
@@ -310,6 +312,8 @@ class PrivateController(private val service: ClickAccessibilityService, private 
 
     fun toggle() {
         if (!shown || model.runtimeCacheBusy.value || !authorized() || probeCheck.active) return
+        if (!service.getSystemService(android.os.PowerManager::class.java).isInteractive ||
+            service.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) return
         val runner = currentRunner
         val state = runner.state.value
         when {
@@ -332,6 +336,11 @@ class PrivateController(private val service: ClickAccessibilityService, private 
 
     fun pause(reason: String, error: Boolean = false) {
         if (currentRunner.state.value.busy) currentRunner.pause(reason, error)
+    }
+
+    internal fun pauseForScreenOff() {
+        pause(VISIT_SCREEN_OFF)
+        screenAwake.release()
     }
 
     fun stop() { currentRunner.stop(); probeCheck.stop() }

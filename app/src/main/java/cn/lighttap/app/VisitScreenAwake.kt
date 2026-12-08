@@ -6,6 +6,7 @@ import android.os.PowerManager
 import kotlinx.coroutines.delay
 
 internal const val VISIT_SCREEN_LOCK_TAG = "LightTap:VisitScreen"
+internal const val VISIT_SCREEN_OFF = "屏幕已关闭，已暂停；解锁后请手动继续"
 
 internal class VisitScreenAwake(context: Context) {
     // The foreground Activity belongs to another app. A window flag on our

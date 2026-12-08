@@ -1,10 +1,8 @@
 package cn.lighttap.app
 
 import android.accessibilityservice.AccessibilityService
-import android.app.KeyguardManager
 import android.graphics.Bitmap
 import android.os.Build
-import android.os.PowerManager
 import android.os.SystemClock
 import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
@@ -169,7 +167,7 @@ internal class AndroidImageRecognition(private val service: AccessibilityService
 }
 
 internal class AndroidImageVisitUiAccess(
-    private val service: AccessibilityService, private val native: VisitUiAccess,
+    service: AccessibilityService, private val native: AndroidUiBridge,
     private val surface: VisitSurfaceGuard, private val diagnostics: VisitDiagnostics,
     private val housing: Boolean = false,
     private val ocr: AndroidImageRecognition = AndroidImageRecognition(service),
@@ -190,7 +188,7 @@ internal class AndroidImageVisitUiAccess(
                 navigation = navigation, ok = false, reason = error.reason))
             throw error
         }
-    }, { tree, box -> tap(tree, box) }, { SystemClock.elapsedRealtime() }, clickGuard)
+    }, ::tap, SystemClock::elapsedRealtime, clickGuard, recheck = { attempt -> native.foreground.afterRecheck { attempt() } })
     override suspend fun capture() = native.capture()
     override suspend fun captureVisitList() = native.captureVisitList()
     override fun discardSubmit() { prepared = null }
@@ -241,9 +239,17 @@ internal class AndroidImageVisitUiAccess(
     override suspend fun openVisitImage(tree: UiTree, image: VisitImageTarget) {
         lastClickDispatchMs = null
         surface.clear(listOf(image.bounds)) {
-            if (SystemClock.elapsedRealtime() - image.capturedAt !in 0..ImageClickLocator.MAX_AGE_MS)
-                throw VisitPreActionMismatch("图像采样已过期，请重新识别")
-            tap(tree, image.bounds)
+            var candidate = image
+            native.foreground.afterRecheck {
+                val fresh = native.capture()
+                if (!(if (housing) sameHousingPage(tree, fresh) else sameVisitPage(tree, fresh)))
+                    throw VisitPreActionMismatch("执行前页面发生变化，已暂停")
+                if (SystemClock.elapsedRealtime() - candidate.capturedAt !in 0..ImageClickLocator.MAX_AGE_MS) {
+                    candidate = findVisitImage(fresh)?.takeIf { it.bounds == image.bounds }
+                        ?: throw VisitPreActionMismatch("图像位置已变化，请重新识别")
+                }
+                tap(fresh, candidate.bounds)
+            }
         }
     }
     suspend fun probe() {
@@ -261,18 +267,8 @@ internal class AndroidImageVisitUiAccess(
         surface.clear(listOf(screen)) { ocr.read(tree, node, false, housing) }
     }
     private suspend fun tap(tree: UiTree, box: UiBox) {
-        if (service.getSystemService(KeyguardManager::class.java).isKeyguardLocked ||
-            !service.getSystemService(PowerManager::class.java).isInteractive) throw VisitPreActionMismatch("屏幕锁定或关闭，任务已暂停")
-        try { requireVisitForeground(service, target) }
-        catch (error: VisitMismatch) { throw VisitPreActionMismatch(error.reason) }
-        @Suppress("DEPRECATION")
-        val root = service.rootInActiveWindow ?: throw VisitPreActionMismatch("执行前界面不可读")
-        try {
-            if (root.packageName?.toString() != target || root.windowId != tree.windowId)
-                throw VisitPreActionMismatch("执行前目标窗口已变化")
-        } finally { @Suppress("DEPRECATION") root.recycle() }
-        currentCoroutineContext().ensureActive()
-        dispatchVisitGesture(service, tree.windowId, box) { lastClickDispatchMs = it }
+        native.gestureIfTarget(tree, box.centerPoint()) { lastClickDispatchMs = it }
+            ?: throw VisitReadPending("执行前目标窗口暂不可读取")
     }
     suspend fun close() { prepared = null; ocr.close() }
     suspend fun clearRuntime() { prepared = null; ocr.clearRuntime() }

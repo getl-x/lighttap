@@ -6,7 +6,6 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
@@ -42,13 +41,14 @@ interface VisitUiAccess {
     }
 }
 
-class AndroidUiBridge(
+internal class AndroidUiBridge(
     private val service: AccessibilityService,
     override val target: String,
     private val visitButton: (UiTree) -> UiNode? = { VisitContract(it.packageName).visitButton(it) },
     private val navigationReadTimeoutMs: Long = VisitObservation.READ_TIMEOUT_MS,
     private val samePage: (UiTree, UiTree) -> Boolean = ::sameVisitPage,
     private val optimizeListNavigation: Boolean = false,
+    val foreground: VisitForegroundGate = VisitForegroundGate(service, target),
     private val overlayBounds: () -> UiBox?,
 ) : VisitUiAccess {
     override var lastClickDispatchMs: Long? = null
@@ -75,7 +75,7 @@ class AndroidUiBridge(
             return null
         }
         activeTarget()?.let { return it }
-        requireVisitForeground(service, target)
+        if (foreground.confirm() == VisitForeground.OTHER_APP) throw VisitMismatch(VISIT_FOREGROUND_LOST)
         guard()
         return activeTarget() ?: throw VisitReadPending("目标窗口暂不可读取")
     }
@@ -139,6 +139,17 @@ class AndroidUiBridge(
     private suspend fun performFresh(tree: UiTree, node: UiNode, action: Int, value: String?, navigation: Boolean) = withContext(reader) {
         var dispatched = false
         try {
+            foreground.afterRecheck { performOnVerifiedNode(tree, node, action, value, navigation) { dispatched = true } }
+        } catch (error: VisitMismatch) {
+            if (!dispatched) throw VisitPreActionMismatch(error.reason)
+            throw error
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private suspend fun performOnVerifiedNode(
+        tree: UiTree, node: UiNode, action: Int, value: String?, navigation: Boolean, dispatched: () -> Unit,
+    ): Unit? {
         guard()
         val matches = if (navigation) {
             matchesVisitNavigation(tree, node, visitButton, navigationReadTimeoutMs) {
@@ -153,15 +164,7 @@ class AndroidUiBridge(
         }
         if (action != AccessibilityNodeInfo.ACTION_SCROLL_FORWARD && (panel?.intersects(node.bounds) == true || notice?.intersects(node.bounds) == true)) throw VisitMismatch("悬浮内容遮挡目标控件，请移开或收起后继续")
         val scopedNavigation = navigation && optimizeListNavigation && Build.VERSION.SDK_INT >= 33
-        requireVisitForeground(service, target)
-        var current = withTimeoutOrNull(VisitObservation.READ_TIMEOUT_MS) {
-            while (true) {
-                try { return@withTimeoutOrNull root(if (scopedNavigation) 0 else prefetch, clearCache = false) }
-                catch (_: VisitReadPending) { delay(80) }
-            }
-            @Suppress("UNREACHABLE_CODE")
-            error("unreachable")
-        } ?: throw VisitMismatch("执行前界面不可读")
+        var current = root(if (scopedNavigation) 0 else prefetch, clearCache = false)
         try {
             if (current.packageName?.toString() != target || current.windowId != tree.windowId) throw VisitMismatch("执行前目标窗口已变化")
             val indices = node.path.split('/').drop(1).map { it.toInt() }
@@ -173,26 +176,49 @@ class AndroidUiBridge(
             if (current.text?.toString().orEmpty() != node.text || current.contentDescription?.toString().orEmpty() != node.description || current.viewIdResourceName.orEmpty() != node.viewId || current.isEditable != node.editable) throw VisitMismatch("执行前控件内容已变化")
             val bounds = Rect().also { current.getBoundsInScreen(it) }
             if (!current.isVisibleToUser || !current.isEnabled || UiBox(bounds.left, bounds.top, bounds.right, bounds.bottom) != node.bounds) throw VisitMismatch("执行前控件位置或状态已变化")
-            currentCoroutineContext().ensureActive()
             val args = value?.let { Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, it) } }
-            if (action == AccessibilityNodeInfo.ACTION_CLICK) {
-                dispatched = true
-                dispatchVisitClick(navigation, { current.performAction(AccessibilityNodeInfo.ACTION_CLICK) }) {
-                    // Touch the fresh, exactly matched node bounds; never use preset coordinates
-                    // and never retry an accepted action with another action type.
-                    dispatchVisitGesture(service, tree.windowId, node.bounds) { lastClickDispatchMs = it }
+            return foreground.sendIfTarget {
+                guardActionWindow(tree)
+                currentCoroutineContext().ensureActive()
+                if (action == AccessibilityNodeInfo.ACTION_CLICK) {
+                    dispatchVisitClick(navigation, { dispatched(); current.performAction(action) }) {
+                        dispatchVisitGesture(service, tree.windowId, node.bounds.centerPoint()) {
+                            if (it != null) dispatched()
+                            lastClickDispatchMs = it
+                        }
+                    }
+                } else {
+                    dispatched()
+                    if (!current.performAction(action, args)) throw VisitMismatch("系统未确认本次控件操作，已暂停")
                 }
-            } else {
-                dispatched = true
-                if (!current.performAction(action, args)) throw VisitMismatch("系统未确认本次控件操作，已暂停")
             }
         } finally { current.recycle() }
-        } catch (e: VisitMismatch) {
-            if (!dispatched) throw VisitPreActionMismatch(e.reason)
-            throw e
-        }
     }
+
+    @Suppress("DEPRECATION")
+    private fun guardActionWindow(tree: UiTree) {
+        guard()
+        val root = (if (Build.VERSION.SDK_INT >= 33) service.getRootInActiveWindow(0) else service.rootInActiveWindow)
+            ?: throw VisitReadPending("执行前界面暂不可读取")
+        try {
+            if (root.packageName?.toString() != target) throw VisitReadPending("执行前目标窗口暂不可读取")
+            if (root.windowId != tree.windowId) throw VisitMismatch("执行前目标窗口已变化")
+        } finally { root.recycle() }
+    }
+
+    suspend fun gestureIfTarget(tree: UiTree, point: ClickPoint, onDispatch: (Long?) -> Unit = {}): Unit? =
+        withContext(reader) {
+            foreground.sendIfTarget {
+                try { guardActionWindow(tree) }
+                catch (pending: VisitReadPending) { throw pending }
+                catch (error: VisitMismatch) { throw VisitPreActionMismatch(error.reason) }
+                dispatchVisitGesture(service, tree.windowId, point, onDispatch)
+            }
+        }
 }
+
+internal fun UiBox.centerPoint(): ClickPoint =
+    ClickPoint(0, (left + right) / 2f, (top + bottom) / 2f, durationMs = 50)
 
 internal suspend fun matchesVisitNavigation(
     tree: UiTree,
@@ -234,28 +260,35 @@ internal suspend fun awaitVisitGesture(dispatch: ((Boolean) -> Unit) -> Boolean)
 }
 
 @Suppress("DEPRECATION")
-private fun checkVisitGestureWindow(service: AccessibilityService, targetWindowId: Int, x: Int, y: Int) {
+private fun checkVisitGestureWindow(service: AccessibilityService, targetWindowId: Int, path: Rect) {
     if (Build.VERSION.SDK_INT < 30) return
     val windows = service.windows
     try {
-        // UiAutomation/older devices can omit windows. The bridge's target-root and
-        // node checks still apply in that case.
-        val target = windows.firstOrNull { it.id == targetWindowId } ?: return
+        val target = windows.firstOrNull { it.id == targetWindowId }
+            ?: throw VisitReadPending("执行前目标窗口暂不可读取")
         val region = Region()
+        target.getRegionInScreen(region)
+        if (!region.contains(path.left, path.top) || !region.contains(path.right - 1, path.bottom - 1))
+            throw VisitReadPending("操作位置暂被其他窗口遮挡")
         if (windows.any { window ->
                 window.layer > target.layer && window.displayId == target.displayId &&
                     window.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY &&
-                    region.also(window::getRegionInScreen).contains(x, y)
-            }) throw VisitPreActionMismatch("操作位置暂被其他窗口遮挡，请查看后继续")
+                    region.also(window::getRegionInScreen).op(path, Region.Op.INTERSECT)
+            }) throw VisitReadPending("操作位置暂被其他窗口遮挡")
     } finally { windows.forEach { it.recycle() } }
 }
 
-internal suspend fun dispatchVisitGesture(service: AccessibilityService, windowId: Int, box: UiBox, recordDispatch: (Long?) -> Unit) {
-    val x = (box.left + box.right) / 2f
-    val y = (box.top + box.bottom) / 2f
-    val path = Path().apply { moveTo(x, y) }
-    val gesture = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 50)).build()
-    checkVisitGestureWindow(service, windowId, x.toInt(), y.toInt())
+internal suspend fun dispatchVisitGesture(service: AccessibilityService, windowId: Int, point: ClickPoint, recordDispatch: (Long?) -> Unit) {
+    val isSwipe = point.type == ActionType.SWIPE
+    val endX = if (isSwipe) point.endX else point.x
+    val endY = if (isSwipe) point.endY else point.y
+    val path = Path().apply {
+        moveTo(point.x, point.y)
+        if (isSwipe) lineTo(endX, endY)
+    }
+    val gesture = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, point.gestureDuration)).build()
+    checkVisitGestureWindow(service, windowId, Rect(minOf(point.x, endX).toInt(), minOf(point.y, endY).toInt(),
+        maxOf(point.x, endX).toInt() + 1, maxOf(point.y, endY).toInt() + 1))
     currentCoroutineContext().ensureActive()
     suspend fun send() = awaitVisitGesture { complete ->
         val callback = object : AccessibilityService.GestureResultCallback() {

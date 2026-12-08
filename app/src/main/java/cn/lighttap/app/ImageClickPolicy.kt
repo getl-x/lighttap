@@ -101,18 +101,19 @@ internal class ImageClickGuard(target: String, private val housing: Boolean = fa
     }
 }
 
-/** One OCR attempt, one possible gesture. No accepted/uncertain action ever
- * falls back to a node click, another engine, or a second gesture. */
+/** A blocked observation can be refreshed before input. Accepted or uncertain
+ * input never falls back to a node click, another engine, or a second gesture. */
 internal class ImageClickFlow(
     private val native: VisitUiAccess,
     private val read: suspend (UiTree, UiNode, Boolean) -> ImageClickEvidence,
     private val tap: suspend (UiTree, UiBox) -> Unit,
     private val now: () -> Long,
     private val guard: ImageClickGuard = ImageClickGuard(native.target),
+    private val recheck: suspend (suspend () -> Unit) -> Unit = { it() },
 ) {
     suspend fun prepare(tree: UiTree, node: UiNode, navigation: Boolean): PreparedImageClick {
         try {
-            val before = native.capture()
+            val before = VisitObservation(capture = native::capture).read()
             val current = guard.reacquire(tree, node, before, navigation)
             val evidence = read(before, current, navigation)
             ImageClickLocator.validate(evidence, current.bounds, navigation, now())
@@ -122,20 +123,26 @@ internal class ImageClickFlow(
     }
     suspend fun dispatch(plan: PreparedImageClick) {
         plan.consume()
-        var dispatched = false
-        try {
+        var observed = false
+        recheck {
             currentCoroutineContext().ensureActive()
-            val after = native.capture()
-            val final = guard.reacquire(plan.observed, plan.observedNode, after, plan.navigation)
-            if (plan.request != plan.observed) guard.reacquire(plan.request, plan.requestedNode, after, plan.navigation)
-            if (final.bounds != plan.observedNode.bounds) throw VisitMismatch("图像识别期间按钮移动，已暂停")
-            ImageClickLocator.validate(plan.evidence, final.bounds, plan.navigation, now())
+            val after = try { native.capture() }
+            catch (pending: VisitReadPending) { throw pending }
+            catch (error: VisitMismatch) { throw VisitPreActionMismatch(error.reason) }
+            val evidence = try {
+                val final = guard.reacquire(plan.observed, plan.observedNode, after, plan.navigation)
+                if (plan.request != plan.observed) guard.reacquire(plan.request, plan.requestedNode, after, plan.navigation)
+                if (final.bounds != plan.observedNode.bounds) throw VisitMismatch("图像识别期间按钮移动，已暂停")
+                val current = if (observed && now() - plan.evidence.capturedAt > ImageClickLocator.MAX_AGE_MS) {
+                    read(after, final, plan.navigation)
+                } else plan.evidence
+                ImageClickLocator.validate(current, final.bounds, plan.navigation, now())
+                current
+            } catch (pending: VisitReadPending) { throw pending }
+            catch (error: VisitMismatch) { throw VisitPreActionMismatch(error.reason) }
+            observed = true
             currentCoroutineContext().ensureActive()
-            dispatched = true
-            tap(after, plan.evidence.box)
-        } catch (error: VisitMismatch) {
-            if (!dispatched) throw VisitPreActionMismatch(error.reason)
-            throw error
+            tap(after, evidence.box)
         }
     }
     suspend fun click(tree: UiTree, node: UiNode, navigation: Boolean) = dispatch(prepare(tree, node, navigation))

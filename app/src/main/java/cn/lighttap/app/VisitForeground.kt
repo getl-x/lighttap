@@ -2,10 +2,13 @@ package cn.lighttap.app
 
 import android.accessibilityservice.AccessibilityService
 import android.os.Build
+import android.os.SystemClock
 import android.view.Display
 import android.view.accessibility.AccessibilityWindowInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 internal enum class VisitForeground { TARGET, OTHER_APP, UNKNOWN }
@@ -28,6 +31,42 @@ internal suspend fun confirmVisitForeground(service: AccessibilityService, targe
 
 internal suspend fun requireVisitForeground(service: AccessibilityService, target: String) {
     if (confirmVisitForeground(service, target) == VisitForeground.OTHER_APP) throw VisitMismatch(VISIT_FOREGROUND_LOST)
+}
+
+internal class VisitForegroundGate(
+    private val now: () -> Long,
+    private val read: suspend () -> VisitForeground,
+) {
+    constructor(service: AccessibilityService, target: String) : this(
+        SystemClock::elapsedRealtime, { withContext(Dispatchers.IO) { focusedVisitApplication(service, target) } },
+    )
+
+    private val checking = Mutex()
+
+    suspend fun confirm(): VisitForeground = checking.withLock { confirmVisitForeground(read) }
+
+    /** When a last check fails, the caller must reacquire and validate the page again. */
+    suspend fun <T : Any> sendIfTarget(send: suspend () -> T): T? = checking.withLock {
+        if (read() == VisitForeground.TARGET) send() else null
+    }
+
+    suspend fun <T : Any> afterRecheck(attempt: suspend () -> T?): T {
+        val started = now()
+        var reason = "执行前暂时无法确认目标窗口"
+        do {
+            when (confirm()) {
+                VisitForeground.OTHER_APP -> throw VisitPreActionMismatch(VISIT_FOREGROUND_LOST)
+                VisitForeground.UNKNOWN -> Unit
+                VisitForeground.TARGET -> try {
+                    attempt()?.let { return it }
+                } catch (pending: VisitReadPending) {
+                    reason = pending.reason
+                }
+            }
+            delay(80)
+        } while (now() - started < 7_000)
+        throw VisitPreActionMismatch("$reason，请查看后继续")
+    }
 }
 
 @Suppress("DEPRECATION")

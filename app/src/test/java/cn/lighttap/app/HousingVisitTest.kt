@@ -113,7 +113,7 @@ class HousingVisitTest {
             override fun submissionWaitMs(intervalMs: Long) = confirmedAt?.let { (intervalMs - (now() - it)).coerceAtLeast(0) } ?: 0
         }
         val surface = VisitSurfaceGuard()
-        val housing = HousingVisit(ui, surface, TapDispatcher { error("The fixture fits without scrolling") })
+        val housing = HousingVisit(ui, surface, { _, _ -> error("The fixture fits without scrolling") })
         val driver = AndroidVisitDriver(ui, VisitChoiceVerifier { _, _ -> error("Unexpected population validation") }, fence, now, housing = housing)
         val runner = VisitRunner(this, driver, now)
         runner.start(VisitSettings(targetPackage = ui.target, mode = VisitRunMode.COUNT, countText = "2"), VisitExecution.FORMAL)

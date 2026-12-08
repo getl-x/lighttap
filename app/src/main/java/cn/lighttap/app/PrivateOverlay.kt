@@ -45,7 +45,7 @@ class PrivateOverlay(private val service: ClickAccessibilityService, private val
         if (renderedMode != mode || renderedCompact != compact) clear()
         if (view == null) build(mode, compact)
         val ui = controls ?: return
-        val waiting = state.step == VisitStep.SUBMIT && state.remainingWaitMs > 0 && state.active
+        val waiting = state.status == VisitStatus.WAITING && state.remainingWaitMs > 0
         val showRounds = mode == VisitExecution.FORMAL || state.rounds > 0
         val recognition = controller.recognitionTitle
         ui.rounds.text = if (showRounds) "${state.rounds} 轮成功" else recognition
@@ -109,7 +109,8 @@ class PrivateOverlay(private val service: ClickAccessibilityService, private val
         val params = lp ?: return
         params.flags = if (active) params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
             else params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-        window.visibility = if (active) View.INVISIBLE else View.VISIBLE
+        // Keep the input window registered for outside touches while its contents are hidden.
+        window.alpha = if (active) 0f else 1f
         wm.updateViewLayout(window, params)
     }
     private fun build(mode: VisitExecution, compact: Boolean) {
@@ -185,7 +186,7 @@ class PrivateOverlay(private val service: ClickAccessibilityService, private val
         val window = object : ScrollView(service) {
             override fun dispatchTouchEvent(event: MotionEvent): Boolean {
                 if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-                    service.onVisitTouch(event.eventTime)
+                    service.onVisitTouch(event)
                     return false
                 }
                 return super.dispatchTouchEvent(event)
@@ -193,7 +194,7 @@ class PrivateOverlay(private val service: ClickAccessibilityService, private val
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(height.coerceAtLeast(1), MeasureSpec.AT_MOST))
             }
-        }.apply { isFillViewport = false; addView(layout); visibility = if (suppressed) View.INVISIBLE else View.VISIBLE }
+        }.apply { isFillViewport = false; addView(layout); alpha = if (suppressed) 0f else 1f }
         val params = WindowManager.LayoutParams(width, -2, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or

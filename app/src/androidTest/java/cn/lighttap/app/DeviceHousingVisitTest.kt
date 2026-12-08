@@ -4,6 +4,8 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.UiAutomation
+import android.app.KeyguardManager
+import android.media.RingtoneManager
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.Bundle
@@ -11,9 +13,11 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityEvent
+import android.accessibilityservice.AccessibilityServiceInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -96,6 +100,172 @@ class DeviceHousingVisitTest {
         "SCREEN_BRIGHT_WAKE_LOCK" in it && VISIT_SCREEN_LOCK_TAG in it
     }
 
+    @Test fun handlesBannerManualTouchAndLockWhileWaiting() = runBlocking {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        assumeTrue(InstrumentationRegistry.getArguments().getString("verifyVisitInterruptions") == "true")
+        val app = inst.targetContext.appModel
+        if (app.service.value == null) reconnectDeviceClickService(inst)
+        val service = withTimeout(10_000) { app.service.first { it != null } }!!
+        val automation = inst.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        automation.serviceInfo = automation.serviceInfo.apply {
+            flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        }
+        val power = service.getSystemService(PowerManager::class.java)
+        val keyguard = service.getSystemService(KeyguardManager::class.java)
+        val notices = service.getSystemService(NotificationManager::class.java)
+        val model = app.privateModel
+        val fence = object : VisitSubmissionFence {
+            override val hash: String? = null
+            override val target: String? = null
+            override fun mark(hash: String, target: String): Boolean = error("The device test cannot dispatch a submission")
+            override fun clear(): Boolean = false
+            override fun submissionWaitMs(intervalMs: Long) = intervalMs
+        }
+        val channel = "device_visit_banner_test"
+        val noticeId = 1350
+        try {
+            withContext(Dispatchers.Main) {
+                model.connect(service, fence)
+                model.session.unlock()
+                checkNotNull(model.controller).apply {
+                    arm(VisitExecution.FORMAL, housing = true)
+                    toggle()
+                }
+            }
+            suspend fun waitForCountdown() = withTimeout(45_000) {
+                model.housingState.first { it.status in setOf(VisitStatus.WAITING, VisitStatus.PAUSED, VisitStatus.ERROR) }.also {
+                    assertEquals("${it.step} ${it.message}", VisitStatus.WAITING, it.status)
+                    assertEquals(VisitStep.SUBMIT, it.step)
+                    assertTrue(it.remainingWaitMs > 0)
+                    while (!automation.holdsVisitDisplay()) delay(50)
+                }
+            }
+            waitForCountdown()
+            val native = AndroidUiBridge(service, PrivateModel.TARGET) { null }
+            val title = "走访设备横幅验证"
+            val before = checkNotNull(automation.takeScreenshot())
+            try {
+                notices.createNotificationChannel(NotificationChannel(channel, "设备横幅检查", NotificationManager.IMPORTANCE_HIGH).apply {
+                    setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION), Notification.AUDIO_ATTRIBUTES_DEFAULT)
+                })
+                notices.notify(noticeId, Notification.Builder(service, channel).setSmallIcon(R.drawable.ic_launcher)
+                    .setCategory(Notification.CATEGORY_MESSAGE)
+                    .setContentTitle(title).setContentText("验证横幅显示期间仍可正常等待").build())
+                val visible = withTimeoutOrNull(5_000) {
+                    while (!automation.bannerVisible(title, before)) delay(100)
+                    true
+                }
+                assertTrue("The high-priority notification must be visible as a banner", visible == true)
+                assertEquals(VisitForeground.TARGET, confirmVisitForeground(service, PrivateModel.TARGET))
+                assertTrue(housingFormPublished(VisitObservation(capture = native::capture).read()))
+                assertEquals(VisitStatus.WAITING, model.housingState.value.status)
+                inst.sendStatus(2, Bundle().apply { putBoolean("heads_up_visible_and_waiting", true) })
+            } finally {
+                notices.cancel(noticeId)
+                before.recycle()
+            }
+
+            automation.shell("input keyevent KEYCODE_SLEEP")
+            withTimeout(6_000) {
+                while (power.isInteractive || automation.holdsVisitDisplay()) delay(100)
+            }
+            val locked = withTimeout(4_000) { model.housingState.first { it.status == VisitStatus.PAUSED } }
+            assertEquals(VISIT_SCREEN_OFF, locked.message)
+            assertFalse(locked.pendingSubmission)
+            automation.shell("input keyevent KEYCODE_WAKEUP")
+            automation.shell("wm dismiss-keyguard")
+            withTimeout(12_000) { while (!power.isInteractive || keyguard.isKeyguardLocked) delay(100) }
+            delay(1_200)
+            assertEquals(locked, model.housingState.value)
+            assertFalse(automation.holdsVisitDisplay())
+            withContext(Dispatchers.Main) { checkNotNull(model.controller).toggle() }
+            waitForCountdown()
+            inst.sendStatus(2, Bundle().apply { putBoolean("locked_and_manually_resumed_wait", true) })
+
+            val fresh = VisitObservation(capture = native::capture).read()
+            val screen = checkNotNull(app.screen.value)
+            val point = ClickPoint(0, screen.width * .97f, screen.height * .36f, type = ActionType.LONG_PRESS, durationMs = 1_500)
+            val dispatched = CompletableDeferred<Unit>()
+            var finished = false
+            val automatic = launch {
+                try {
+                    native.foreground.afterRecheck {
+                        native.gestureIfTarget(fresh, point) { at -> if (at != null) dispatched.complete(Unit) }
+                    }
+                } catch (_: VisitMismatch) {
+                    // A new input stream can cancel the long press.
+                } finally {
+                    finished = true
+                }
+            }
+            try {
+                withTimeout(4_000) { dispatched.await() }
+                delay(220)
+                assertFalse("Automatic gesture completed too early", finished)
+                assertEquals("The automatic gesture must not pause itself", VisitStatus.WAITING, model.housingState.value.status)
+                automation.tapViaInputDevice(screen.width, screen.height, (screen.width * .97f).toInt(), (screen.height * .40f).toInt())
+                val paused = withTimeout(5_000) { model.housingState.first { it.status == VisitStatus.PAUSED } }
+                assertEquals("检测到手动触屏，已暂停", paused.message)
+                withTimeout(4_000) { while (automation.holdsVisitDisplay()) delay(50) }
+                inst.sendStatus(2, Bundle().apply { putBoolean("manual_input_during_automatic_gesture_paused", true) })
+            } finally { automatic.cancelAndJoin() }
+        } finally {
+            notices.cancel(noticeId)
+            notices.deleteNotificationChannel(channel)
+            if (!power.isInteractive) automation.shell("input keyevent KEYCODE_WAKEUP")
+            withContext(Dispatchers.Main) {
+                model.session.lock()
+                model.connect(service)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun UiAutomation.bannerVisible(title: String, before: android.graphics.Bitmap): Boolean {
+        val allWindows = windows
+        try {
+            if (allWindows.any { window ->
+                val root = window.root ?: return@any false
+                try {
+                    if (root.packageName?.toString()?.endsWith(".systemui") != true) return@any false
+                    val nodes = root.findAccessibilityNodeInfosByText(title)
+                    try { nodes.any { it.isVisibleToUser } } finally { nodes.forEach { it.recycle() } }
+                } finally { root.recycle() }
+            }) return true
+        } finally { allWindows.forEach { it.recycle() } }
+        // Some systems exclude the heads-up surface from accessibility windows.
+        val after = takeScreenshot() ?: return false
+        try {
+            if (after.width != before.width || after.height != before.height) return false
+            var changed = 0
+            for (y in (after.height * .045).toInt() until (after.height * .17).toInt() step 5) {
+                for (x in (after.width * .75).toInt() until (after.width * .95).toInt() step 5) {
+                    if (before.getPixel(x, y) != after.getPixel(x, y)) changed++
+                }
+            }
+            return changed > 500
+        } finally { after.recycle() }
+    }
+
+    private fun UiAutomation.tapViaInputDevice(width: Int, height: Int, x: Int, y: Int) {
+        // Shell InputManager injection reassigns the device to the virtual keyboard.
+        // Use the kernel input path to give this touch an actual touchscreen device ID.
+        val commands = """
+            {"id":127,"command":"register","name":"LightTap test touchscreen","vid":6353,"pid":516,"bus":"virtual",
+             "configuration":[{"type":"UI_SET_EVBIT","data":["EV_KEY","EV_ABS"]},
+              {"type":"UI_SET_KEYBIT","data":["BTN_TOUCH"]},{"type":"UI_SET_ABSBIT","data":["ABS_X","ABS_Y"]},
+              {"type":"UI_SET_PROPBIT","data":["INPUT_PROP_DIRECT"]}],
+             "abs_info":[{"code":"ABS_X","info":{"maximum":${width - 1}}},{"code":"ABS_Y","info":{"maximum":${height - 1}}}]}
+            {"id":127,"command":"delay","duration":450}
+            {"id":127,"command":"inject","events":[3,0,$x,3,1,$y,1,330,1,0,0,0]}
+            {"id":127,"command":"delay","duration":50}
+            {"id":127,"command":"inject","events":[1,330,0,0,0,0]}
+        """.trimIndent()
+        val pipes = executeShellCommandRw("uinput -")
+        ParcelFileDescriptor.AutoCloseOutputStream(pipes[1]).bufferedWriter().use { it.write(commands) }
+        ParcelFileDescriptor.AutoCloseInputStream(pipes[0]).bufferedReader().use { it.readText() }
+    }
+
     @Test fun measuresVisibleListAgainstFullCapture() = runBlocking {
         val inst = InstrumentationRegistry.getInstrumentation()
         assumeTrue(InstrumentationRegistry.getArguments().getString("listStructure") == "true")
@@ -155,7 +325,9 @@ class DeviceHousingVisitTest {
             override fun clear() = false
         }
         val actual = AndroidVisitDriver(bridge, VisitChoiceVerifier { _, _ -> error("Not a population form") }, fence, now,
-            housing = HousingVisit(native, surface, AndroidTapDispatcher(service)))
+            housing = HousingVisit(native, surface, gesture = { tree, point ->
+                native.gestureIfTarget(tree, point) ?: throw VisitReadPending("执行前目标窗口暂不可读取")
+            }, recheck = { attempt -> native.foreground.afterRecheck { attempt() } }))
         val stepTimes = mutableMapOf<VisitStep, Long>()
         val dryRun = object : VisitDriver by actual {
             override suspend fun execute(step: VisitStep): VisitEffect {
@@ -189,9 +361,13 @@ class DeviceHousingVisitTest {
                 val screen = checkNotNull(app.screen.value)
                 val down = SystemClock.uptimeMillis()
                 for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-                    val touch = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, screen.width * .99f, screen.height * .37f, 0)
+                    val pointer = MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER }
+                    val coords = MotionEvent.PointerCoords().apply {
+                        x = screen.width * .99f; y = screen.height * .37f; pressure = 1f; size = 1f
+                    }
+                    val touch = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 1, arrayOf(pointer),
+                        arrayOf(coords), 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
                     try {
-                        touch.source = InputDevice.SOURCE_TOUCHSCREEN
                         assertTrue(automation.injectInputEvent(touch, true))
                     } finally { touch.recycle() }
                 }
