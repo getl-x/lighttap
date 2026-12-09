@@ -13,9 +13,6 @@ internal class AddressVisit(
     private val gesture: suspend (UiTree, ClickPoint) -> Unit,
     private val recheck: suspend (suspend () -> Unit) -> Unit = { it() },
 ) {
-    fun fullyVisible(tree: UiTree, field: UiNode): Boolean =
-        field.bounds.bottom <= footerTop(tree) && visitFieldFullyVisible(tree, field)
-
     suspend fun scrollDescription(tree: UiTree, field: UiNode) {
         val scroll = tree.ancestors(field).firstOrNull { it.scrollable && it.visible && it.enabled }
             ?: throw VisitMismatch("找不到走访描述所在的滚动区域")
@@ -65,10 +62,10 @@ internal class AddressVisit(
             }
         }
     }
-
-    private fun footerTop(tree: UiTree) = tree.exact("提交", true).singleOrNull()?.bounds?.top
-        ?: throw VisitMismatch("找不到房屋表单底栏")
 }
+
+internal fun footerTop(tree: UiTree) = tree.exact("提交", true).singleOrNull()?.bounds?.top
+    ?: throw VisitMismatch("找不到房屋表单底栏")
 
 internal fun housingFormPublished(tree: UiTree): Boolean =
     tree.has("新增") && tree.has("走访记录") && tree.has("所有权人姓名") && tree.has("走访描述") &&

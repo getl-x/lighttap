@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -24,6 +25,51 @@ class HousingVisitTest {
     @Test fun aMissingOrAmbiguousAddressRowIsNotBlank() {
         assertThrows(VisitMismatch::class.java) { housingResidence(form()) }
         assertThrows(VisitMismatch::class.java) { housingResidence(form("住所地址", address, "另一地址")) }
+    }
+
+    @Test fun addressWriteUsesTheCurrentInputAfterUnrelatedControlsRefresh() {
+        val before = editableForm()
+        val request = VisitContract(before.packageName).field(before, "检查地址")
+        val moved = request.copy(path = "r/address/3", bounds = UiBox(30, 230, 330, 290))
+        val after = before.copy(nodes = before.nodes.map { if (it == request) moved else it } +
+            UiNode("r/add-inspector", text = "添加", clickable = true, bounds = UiBox(450, 120, 580, 150)))
+
+        assertTrue(sameVisitFormContents(VisitTask.HOUSING, before, after))
+        assertEquals(moved, visitFieldForWrite(VisitTask.HOUSING, before, request, after))
+        assertTrue(VisitTask.HOUSING.samePage(before, after))
+    }
+
+    @Test fun addressWriteRejectsOtherRecordsAndChangedOrAmbiguousInputs() {
+        val before = editableForm()
+        val request = VisitContract(before.packageName).field(before, "检查地址")
+        val changedPages = listOf(
+            before.copy(windowId = 2),
+            editableForm(residence = "另一地址"),
+            editableForm(checkAddress = "已有内容"),
+            before.copy(nodes = before.nodes + UiNode("r/second-label", text = "检查地址")),
+            before.copy(nodes = before.nodes.map {
+                if (it == request) it.copy(bounds = UiBox(30, 490, 330, 550)) else it
+            }),
+        )
+        for (changed in changedPages) {
+            assertThrows(VisitMismatch::class.java) { visitFieldForWrite(VisitTask.HOUSING, before, request, changed) }
+        }
+    }
+
+    @Test fun submitStillChecksTheValuesAnswersButtonAndObstructions() {
+        val before = editableForm(checkAddress = address, description = VisitContract.DESCRIPTION)
+        val button = VisitContract(before.packageName).submit(before)
+        val shifted = before.copy(nodes = before.nodes.map {
+            if (it == button) it.copy(bounds = UiBox(0, 510, 200, 560)) else it
+        })
+        val obstructed = before.copy(nodes = before.nodes +
+            UiNode("r/dialog", className = "android.app.Dialog", bounds = button.bounds))
+        val answerChanged = before.copy(nodes = before.nodes + UiNode("r/answer", text = "有", checked = true))
+
+        assertFalse(VisitTask.HOUSING.samePage(before, editableForm(checkAddress = address)))
+        assertFalse(VisitTask.HOUSING.samePage(before, shifted))
+        assertFalse(VisitTask.HOUSING.samePage(before, obstructed))
+        assertFalse(VisitTask.HOUSING.samePage(before, answerChanged))
     }
 
     @Test fun ignoresVisitButtonsCoveredByTheSearchBar() {
@@ -91,6 +137,7 @@ class HousingVisitTest {
         var checkAddress = ""
         var description = ""
         var listReads = 0
+        var formReads = 0
         var addressWrites = 0
         var addressRelocated = false
         val ui = object : VisitUiAccess {
@@ -102,6 +149,7 @@ class HousingVisitTest {
             }
             override suspend fun capture(): UiTree = if (onForm) {
                 val header = form("住所地址", if (submissions.isEmpty()) "" else address).nodes
+                val toolbarOffset = formReads++ % 2
                 UiTree(target, 1, header + listOf(
                     UiNode("r/header", bounds = UiBox(0, 192, 720, 275)),
                     UiNode("r/header/title", text = "新增", bounds = UiBox(328, 212, 391, 253)),
@@ -114,6 +162,8 @@ class HousingVisitTest {
                     UiNode("r/description"), UiNode("r/description/0", text = "走访描述"),
                     UiNode("r/description/1", text = description, editable = true),
                     UiNode("r/submit", text = "提交", clickable = true, bounds = UiBox(0, 500, 200, 550)),
+                    UiNode("r/add-inspector", text = "添加", clickable = true,
+                        bounds = UiBox(450, 120, 580, 150 + toolbarOffset)),
                 ))
             } else {
                 UiTree(target, 1, listOf(
@@ -219,5 +269,20 @@ class HousingVisitTest {
     private fun form(vararg row: String): UiTree {
         val labels = listOf("所属网格", "第五网格") + row + listOf("所有权人姓名", "测试姓名", "所有权人电话")
         return UiTree(PrivateModel.TARGET, 1, labels.mapIndexed { index, label -> UiNode("r/$index", text = label) })
+    }
+
+    private fun editableForm(residence: String = address, checkAddress: String = "", description: String = ""): UiTree {
+        val base = form("住所地址", residence)
+        return base.copy(nodes = base.nodes + listOf(
+            UiNode("r/title", text = "新增"),
+            UiNode("r/history", text = "走访记录"),
+            UiNode("r/address", bounds = UiBox(0, 200, 360, 300)),
+            UiNode("r/address/0", text = "检查地址"),
+            UiNode("r/address/1", text = checkAddress, editable = true, bounds = UiBox(20, 220, 320, 280)),
+            UiNode("r/description", bounds = UiBox(0, 300, 360, 400)),
+            UiNode("r/description/0", text = "走访描述"),
+            UiNode("r/description/1", text = description, editable = true, bounds = UiBox(20, 320, 320, 380)),
+            UiNode("r/submit", text = "提交", clickable = true, bounds = UiBox(0, 500, 200, 550)),
+        ))
     }
 }

@@ -235,7 +235,7 @@ class PrivateController internal constructor(
     private val ocr = AndroidImageRecognition(service)
     private val nativeBridges = VisitTask.entries.associateWith { task ->
         AndroidUiBridge(service, PrivateModel.TARGET, visitButton = task::visitButton, navigationReadTimeoutMs = task.listReadTimeoutMs,
-            samePage = task::samePage, optimizeListNavigation = true, foreground = foreground) { overlay.bounds() }
+            task = task, optimizeListNavigation = true, foreground = foreground) { overlay.bounds() }
     }
     private val imageBridges = nativeBridges.mapValues { (task, native) ->
         AndroidImageVisitUiAccess(service, native, surface, model.debugLog, task, ocr)

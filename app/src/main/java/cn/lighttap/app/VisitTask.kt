@@ -46,18 +46,5 @@ internal enum class VisitTask(val title: String, val id: String, private val lis
         ENTERPRISE -> enterpriseAddress(tree)
     }
 
-    fun samePage(before: UiTree, after: UiTree): Boolean =
-        if (this == POPULATION) sameVisitPage(before, after) else sameAddressVisitPage(before, after)
-
-    private fun sameAddressVisitPage(before: UiTree, after: UiTree): Boolean {
-        if (before == after) return true
-        if (before.packageName != after.packageName || before.windowId != after.windowId) return false
-        if (!formPublished(before) || !formPublished(after)) return false
-        return try {
-            val contract = VisitContract(before.packageName)
-            fun controls(tree: UiTree) = tree.nodes.filter { it.editable || it.clickable || it.scrollable || it.selected || it.checked }
-            formEvidence(before).matches(formEvidence(after)) &&
-                contract.submit(before) == contract.submit(after) && controls(before) == controls(after)
-        } catch (_: VisitMismatch) { false }
-    }
+    fun samePage(before: UiTree, after: UiTree): Boolean = sameVisitPage(before, after, this)
 }

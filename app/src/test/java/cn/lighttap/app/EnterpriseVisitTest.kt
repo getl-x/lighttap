@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EnterpriseVisitTest {
@@ -16,6 +17,33 @@ class EnterpriseVisitTest {
         assertThrows(VisitMismatch::class.java) { enterpriseAddress(duplicate) }
         assertNotEquals(enterpriseFormEvidence(form).recordKey,
             enterpriseFormEvidence(form("测试办公楼 2 层", "另一机构")).recordKey)
+    }
+
+    @Test fun enterpriseUsesCurrentFieldButStillChecksInstitutionAndAddress() {
+        val task = VisitTask.ENTERPRISE
+        val address = "测试办公楼 2 层"
+        val base = form(address)
+        val before = base.copy(nodes = listOf(UiNode("r", bounds = UiBox(0, 0, 720, 1604))) + base.nodes.map {
+            if (it.path == "r/checkValue") it.copy(text = "", bounds = UiBox(20, 600, 650, 660)) else it
+        } + listOf(
+            UiNode("r/descriptionValue", editable = true),
+            UiNode("r/submit", text = "提交", clickable = true, bounds = UiBox(20, 1480, 700, 1540)),
+        ))
+        val contract = VisitContract(before.packageName)
+        val field = contract.field(before, "检查地址")
+        val current = field.copy(path = "r/newInput", bounds = UiBox(30, 610, 650, 670))
+        val refreshed = before.copy(nodes = before.nodes.map { if (it == field) current else it } +
+            UiNode("r/extra", text = "添加", clickable = true, bounds = UiBox(30, 700, 100, 740)))
+        assertEquals(current, visitFieldForWrite(task, before, field, refreshed))
+        assertTrue(task.samePage(before, refreshed))
+
+        for ((path, text) in mapOf("r/name" to "组织机构名称：另一公司", "r/value" to "另一个地址")) {
+            val changed = refreshed.copy(nodes = refreshed.nodes.map {
+                if (it.path == path) it.copy(text = text) else it
+            })
+            assertFalse(task.samePage(before, changed))
+            assertThrows(VisitMismatch::class.java) { visitFieldForWrite(task, before, field, changed) }
+        }
     }
 
     @Test fun enterpriseListUsesItsOwnTaskAndAssociation() {

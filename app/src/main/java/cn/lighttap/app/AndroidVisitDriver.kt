@@ -111,11 +111,13 @@ class AndroidVisitDriver internal constructor(
         private set
     var returnChecks = 0
         private set
-    private val observations = VisitObservation(now, diagnostics, ::samePage) { bridge.capture() }
+    private val observations = VisitObservation(now, diagnostics, { before, after ->
+        // An unchanged invalid form can still be diagnosed by the step's validation.
+        sameVisitFormContents(task, before, after) || before == after
+    }) { bridge.capture() }
     private val listObservations = VisitObservation(capture = ::captureList)
     private val fenceOwner = if (task == VisitTask.POPULATION) bridge.target else "${bridge.target}:${task.id}"
     internal val otherTaskPending get() = pendingSubmission && fence.target != fenceOwner
-    private fun samePage(before: UiTree, after: UiTree) = task.samePage(before, after)
     private fun visitButton(tree: UiTree) = task.visitButton(tree)
     private fun pendingListSelected(tree: UiTree) = task.pendingPage(tree)
     private fun emptyPendingList(tree: UiTree) = task.ownsList(tree) && contract.emptyPendingList(tree)
@@ -161,7 +163,7 @@ class AndroidVisitDriver internal constructor(
         if (prepared != null) {
             val fresh = observations.read()
             val age = now() - prepared.second
-            if (age in 0..3_000 && samePage(prepared.first, fresh)) {
+            if (age in 0..3_000 && task.samePage(prepared.first, fresh)) {
                 checkForm(fresh)
                 verifyValues(fresh)
                 if (bridge.submissionPrepared(fresh, contract.submit(fresh))) return fresh
@@ -418,7 +420,7 @@ class AndroidVisitDriver internal constructor(
         contract.allowedFields(tree, expectedAddress(tree))
     }
     private fun fullyVisible(tree: UiTree, field: UiNode): Boolean =
-        addressVisit?.fullyVisible(tree, field) ?: visitFieldFullyVisible(tree, field)
+        visitFieldFullyVisible(tree, field, task.usesAddressForm)
 
     private suspend fun fill(label: String, expectedValue: (UiTree) -> String): VisitEffect {
         val tree = checkedForm()
@@ -571,9 +573,10 @@ class AndroidVisitDriver internal constructor(
     }
 }
 
-internal fun visitFieldFullyVisible(tree: UiTree, field: UiNode): Boolean {
+internal fun visitFieldFullyVisible(tree: UiTree, field: UiNode, fixedFooter: Boolean = false): Boolean {
     if (!field.visible || !field.bounds.nonEmpty) return false
     val box = field.bounds
+    if (fixedFooter && box.bottom > footerTop(tree)) return false
     return tree.ancestors(field).drop(1).filter { it.visible && it.bounds.nonEmpty }.all { parent ->
         box.left >= parent.bounds.left && box.top >= parent.bounds.top && box.right <= parent.bounds.right && box.bottom <= parent.bounds.bottom
     }

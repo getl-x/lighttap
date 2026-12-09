@@ -30,7 +30,7 @@ class DeviceEnterpriseVisitTest {
         val model = app.privateModel
         val task = VisitTask.ENTERPRISE
         val native = AndroidUiBridge(service, PrivateModel.TARGET, visitButton = task::visitButton,
-            samePage = task::samePage, navigationReadTimeoutMs = task.listReadTimeoutMs, optimizeListNavigation = true) { null }
+            task = task, navigationReadTimeoutMs = task.listReadTimeoutMs, optimizeListNavigation = true) { null }
         val observations = VisitObservation(capture = native::capture)
         val contract = VisitContract(native.target)
         val preferences = service.getSharedPreferences("operation_fence", Context.MODE_PRIVATE)

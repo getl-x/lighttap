@@ -1,26 +1,84 @@
 package cn.lighttap.app
 
-/** Allow noninteractive text changes in a known form. Require the same
- * business fields and interactive controls, including any newly shown dialog. */
-internal fun sameVisitPage(before: UiTree, after: UiTree): Boolean {
-    if (before == after) return true
+internal fun sameVisitPage(before: UiTree, after: UiTree, task: VisitTask = VisitTask.POPULATION): Boolean {
     if (before.packageName != after.packageName || before.windowId != after.windowId) return false
-    if (before.has("新增") || after.has("新增")) return sameVisitForm(before, after)
+    if (before.has("新增") || after.has("新增")) return sameVisitSubmission(task, before, after)
+    if (before == after) return true
+    if (task.usesAddressForm) return false
     val oldKey = listKey(before) ?: return false
     val newKey = listKey(after) ?: return false
     return oldKey == newKey && safetyNodes(before) == safetyNodes(after)
 }
 
-private fun sameVisitForm(before: UiTree, after: UiTree): Boolean = try {
+internal fun sameVisitFormContents(task: VisitTask, before: UiTree, after: UiTree): Boolean = try {
     val contract = VisitContract(before.packageName)
-    fun controls(tree: UiTree) = tree.nodes.filter {
-        it.editable || it.clickable || it.scrollable || it.selected || it.checked
-    }
-    fun fields(tree: UiTree) = listOf(contract.field(tree, "检查地址"), contract.field(tree, "走访描述"))
-    contract.formEvidence(before).matches(contract.formEvidence(after)) &&
-        contract.normalState(before) == contract.normalState(after) &&
-        fields(before) == fields(after) && controls(before) == controls(after)
+    before.packageName == after.packageName && task.formEvidence(before).matches(task.formEvidence(after)) &&
+        (task.usesAddressForm || contract.normalState(before) == contract.normalState(after)) &&
+        contract.fieldValue(before, "检查地址") == contract.fieldValue(after, "检查地址") &&
+        contract.fieldValue(before, "走访描述") == contract.fieldValue(after, "走访描述")
 } catch (_: VisitMismatch) { false }
+
+internal fun sameVerifiedVisitForm(task: VisitTask, before: UiTree, after: UiTree): Boolean {
+    if (!sameVisitFormContents(task, before, after)) return false
+    if (task.usesAddressForm) return true
+    val contract = VisitContract(before.packageName)
+    return try {
+        when (contract.normalState(after)) {
+            ChoiceResult.NORMAL -> true
+            ChoiceResult.ABNORMAL -> false
+            // A visual result applies only to the controls verified by the driver.
+            ChoiceResult.UNKNOWN -> listOf("正常", "异常").all { label ->
+                val choice = contract.choiceButton(before, label)
+                contract.choiceButton(after, label) == choice && sameVisitClickArea(before, after, choice)
+            }
+        }
+    } catch (_: VisitMismatch) { false }
+}
+
+/** Re-find the field by label when the WebView renumbers its path. */
+internal fun visitFieldForWrite(task: VisitTask, before: UiTree, requested: UiNode, after: UiTree): UiNode {
+    if (!sameVerifiedVisitForm(task, before, after)) throw VisitPageChangedBeforeAction()
+    val contract = VisitContract(before.packageName)
+    val label = when (requested) {
+        contract.field(before, "检查地址") -> "检查地址"
+        contract.field(before, "走访描述") -> "走访描述"
+        else -> throw VisitPageChangedBeforeAction()
+    }
+    val field = contract.field(after, label)
+    if (!visitFieldFullyVisible(after, field, task.usesAddressForm)) {
+        throw VisitMismatch("输入框未完整显示，已暂停且未输入")
+    }
+    return field
+}
+
+private fun sameVisitSubmission(task: VisitTask, before: UiTree, after: UiTree): Boolean {
+    if (!sameVerifiedVisitForm(task, before, after)) return false
+    return try {
+        val contract = VisitContract(before.packageName)
+        val button = contract.submit(before)
+        fun answers(tree: UiTree) = tree.nodes.filter { it.selected || it.checked }
+        contract.submit(after) == button && (!task.usesAddressForm || answers(before) == answers(after)) &&
+            sameVisitClickArea(before, after, button)
+    } catch (_: VisitMismatch) { false }
+}
+
+internal fun matchesVisitFormClick(task: VisitTask, before: UiTree, button: UiNode, after: UiTree): Boolean {
+    val submit = try { VisitContract(before.packageName).submit(before) } catch (_: VisitMismatch) { null }
+    if (button == submit) return sameVisitSubmission(task, before, after)
+    return try {
+        sameVerifiedVisitForm(task, before, after) && debugVisitBackButton(before) == button &&
+            debugVisitBackButton(after) == button && sameVisitClickArea(before, after, button)
+    } catch (_: VisitMismatch) { false }
+}
+
+private fun sameVisitClickArea(before: UiTree, after: UiTree, button: UiNode): Boolean {
+    fun overlappingControls(tree: UiTree) = tree.nodes.filter {
+        it.visible && (it.clickable || it.editable || it.className.endsWith("Dialog")) &&
+            it.bounds.intersects(button.bounds) && it.path != button.path &&
+            !it.path.startsWith("${button.path}/") && !button.path.startsWith("${it.path}/")
+    }
+    return overlappingControls(before) == overlappingControls(after)
+}
 
 private fun listKey(tree: UiTree): List<Any>? = try {
     val contract = VisitContract(tree.packageName)

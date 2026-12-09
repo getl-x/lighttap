@@ -495,7 +495,7 @@ class DeviceHousingVisitTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val surface = VisitSurfaceGuard()
         val native = AndroidUiBridge(service, PrivateModel.TARGET, visitButton = VisitTask.HOUSING::visitButton,
-            navigationReadTimeoutMs = ADDRESS_LIST_READ_TIMEOUT_MS, samePage = VisitTask.HOUSING::samePage,
+            navigationReadTimeoutMs = ADDRESS_LIST_READ_TIMEOUT_MS, task = VisitTask.HOUSING,
             optimizeListNavigation = true) { null }
         val image = AndroidImageVisitUiAccess(service, native, surface, VisitDiagnostics.NONE, task = VisitTask.HOUSING)
         val useImage = arguments.getString("housingImage") == "true"

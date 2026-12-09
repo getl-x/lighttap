@@ -55,6 +55,24 @@ class ScrolledVisitFormTest {
         }
         assertTrue(sameVisitPage(tree, tree.change("r/timer") { it.copy(text = "倒计时52天") }))
     }
+
+    @Test fun populationUsesTheCurrentFieldAndStillChecksTheNormalChoice() {
+        val task = VisitTask.POPULATION
+        val before = form(scrolled = false).change("r/check") { it.copy(bounds = UiBox(0, 550, 700, 700)) }
+        val field = contract.field(before, "检查地址")
+        val moved = field.copy(path = "r/check/newInput", bounds = UiBox(20, 600, 650, 660))
+        val refreshed = before.change(field.path) { moved }.let { tree ->
+            tree.copy(nodes = tree.nodes + UiNode("r/add", text = "添加", clickable = true, bounds = UiBox(10, 600, 20, 650)))
+        }
+        assertEquals(moved, visitFieldForWrite(task, before, field, refreshed))
+        assertTrue(task.samePage(before, refreshed))
+
+        val unconfirmed = before.change("r/normal") { it.copy(selected = false) }
+        val movedChoice = unconfirmed.change("r/normal") { it.copy(bounds = UiBox(0, 700, 100, 800)) }
+        assertThrows(VisitMismatch::class.java) { visitFieldForWrite(task, unconfirmed, field, movedChoice) }
+        val abnormal = unconfirmed.change("r/abnormal") { it.copy(selected = true) }
+        assertFalse(task.samePage(before, abnormal))
+    }
     @Test fun missingEmptyDuplicateAndControlValuesAreRejected() {
         val tree = form()
         for (invalid in listOf(

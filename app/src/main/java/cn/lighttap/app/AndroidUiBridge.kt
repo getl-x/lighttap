@@ -46,7 +46,7 @@ internal class AndroidUiBridge(
     override val target: String,
     private val visitButton: (UiTree) -> UiNode? = { VisitContract(it.packageName).visitButton(it) },
     private val navigationReadTimeoutMs: Long = VisitObservation.READ_TIMEOUT_MS,
-    private val samePage: (UiTree, UiTree) -> Boolean = ::sameVisitPage,
+    private val task: VisitTask = VisitTask.POPULATION,
     private val optimizeListNavigation: Boolean = false,
     val foreground: VisitForegroundGate = VisitForegroundGate(service, target),
     private val overlayBounds: () -> UiBox?,
@@ -148,15 +148,29 @@ internal class AndroidUiBridge(
 
     @Suppress("DEPRECATION")
     private suspend fun performOnVerifiedNode(
-        tree: UiTree, node: UiNode, action: Int, value: String?, navigation: Boolean, dispatched: () -> Unit,
+        tree: UiTree, requested: UiNode, action: Int, value: String?, navigation: Boolean, dispatched: () -> Unit,
     ): Unit? {
         guard()
-        val matches = if (navigation) {
-            matchesVisitNavigation(tree, node, visitButton, navigationReadTimeoutMs) {
+        val node = if (navigation) {
+            val matches = matchesVisitNavigation(tree, requested, visitButton, navigationReadTimeoutMs) {
                 captureFresh(visibleList = optimizeListNavigation)
             }
-        } else samePage(tree, VisitObservation { captureFresh() }.read())
-        if (!matches) throw VisitPageChangedBeforeAction()
+            if (!matches) throw VisitPageChangedBeforeAction()
+            requested
+        } else {
+            val fresh = VisitObservation { captureFresh() }.read()
+            if (action == AccessibilityNodeInfo.ACTION_SET_TEXT) {
+                visitFieldForWrite(task, tree, requested, fresh)
+            } else {
+                val matches = if (action == AccessibilityNodeInfo.ACTION_CLICK) {
+                    matchesVisitFormClick(task, tree, requested, fresh)
+                } else {
+                    sameVerifiedVisitForm(task, tree, fresh) && fresh.nodes.any { it == requested }
+                }
+                if (!matches) throw VisitPageChangedBeforeAction()
+                requested
+            }
+        }
         if (!node.visible || !node.enabled || !node.bounds.nonEmpty) throw VisitMismatch("目标控件不可操作")
         val panel = withContext(Dispatchers.Main.immediate) { overlayBounds() }
         val notice = withContext(Dispatchers.Main.immediate) {
