@@ -483,6 +483,53 @@ class AndroidVisitDriverTest {
         return first.copy(nodes = first.nodes + extra)
     }
 
+    @Test fun initialPopulationListReadAllowsTwoSlowTransientFailures() = runTest {
+        val now = { testScheduler.currentTime }
+        val ui = Ui(now)
+        var reads = 0
+        val bridge = object : VisitUiAccess by ui {
+            override suspend fun captureVisitList(): UiTree {
+                delay(1_800)
+                if (++reads < 3) throw VisitReadPending("界面结构正在变化")
+                return listTree().copy(visibleList = true)
+            }
+        }
+        val driver = AndroidVisitDriver(bridge, VisitChoiceVerifier { _, _ -> }, Fence(now), now)
+
+        assertFalse(driver.execute(VisitStep.FIND_LIST).emptyList)
+        assertEquals(3, reads)
+        assertEquals(5_560L, now())
+        assertTrue(ui.actions.isEmpty())
+    }
+
+    @Test fun initialPopulationListReadStillPausesAfterSixSeconds() = runTest {
+        val now = { testScheduler.currentTime }
+        val ui = Ui(now)
+        var reads = 0
+        val bridge = object : VisitUiAccess by ui {
+            override suspend fun captureVisitList(): UiTree {
+                reads++
+                delay(1_800)
+                throw VisitReadPending("界面结构正在变化")
+            }
+        }
+        val driver = AndroidVisitDriver(bridge, VisitChoiceVerifier { _, _ -> }, Fence(now), now)
+        val runner = runner(driver)
+        runner.start(plan, VisitExecution.FORMAL)
+
+        advanceTimeBy(6_000)
+        assertEquals(VisitStatus.RUNNING, runner.state.value.status)
+        runCurrent()
+        assertEquals(VisitStatus.ERROR, runner.state.value.status)
+        assertEquals(VisitStep.FIND_LIST, runner.state.value.step)
+        assertEquals("当前界面持续不可读取，请查看后继续", runner.state.value.message)
+        assertEquals(4, reads)
+        advanceTimeBy(6_000)
+        runCurrent()
+        assertEquals(4, reads)
+        assertTrue(ui.actions.isEmpty())
+    }
+
     @Test fun buttonPairAllowsReturnAndNextVisitWithUnreadableAddresses() = runTest {
         val page = expandedList().let { tree ->
             tree.copy(nodes = tree.nodes.filter { it.text in setOf("", "走访记录", "走访") })

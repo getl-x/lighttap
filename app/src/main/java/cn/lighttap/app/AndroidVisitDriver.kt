@@ -9,6 +9,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 
 internal const val VISIT_BUTTONS_MISSING = "未识别到同一行的走访记录和走访按钮"
+private const val PENDING_LIST_INITIAL_READ_TIMEOUT_MS = 6_000L
 private const val PENDING_LIST_POLL_MS = 1_000L
 private const val PENDING_EMPTY_CONFIRM_MS = 5_000L
 private const val PENDING_LIST_RECHECK_MS = 12_000L
@@ -120,7 +121,7 @@ class AndroidVisitDriver internal constructor(
     private fun emptyPendingList(tree: UiTree) = task.ownsList(tree) && contract.emptyPendingList(tree)
     private val listReadTimeoutMs get() = task.listReadTimeoutMs
     private suspend fun captureList() = bridge.captureVisitList() ?: bridge.capture()
-    private suspend fun readList() = listObservations.read(listReadTimeoutMs)
+    private suspend fun readList(timeoutMs: Long = listReadTimeoutMs) = listObservations.read(timeoutMs)
     private fun evidence(tree: UiTree) = task.formEvidence(tree)
     private fun expectedAddress(tree: UiTree) = task.expectedAddress(tree)
     private fun verifyValues(tree: UiTree) = contract.verifyValues(tree, expectedAddress(tree))
@@ -193,7 +194,7 @@ class AndroidVisitDriver internal constructor(
             retryOpening = false
             preparedVisit = null
             if (pendingSubmission) throw VisitMismatch("仍有未确认提交，禁止开始下一轮")
-            val initial = readList()
+            val initial = readList(maxOf(listReadTimeoutMs, PENDING_LIST_INITIAL_READ_TIMEOUT_MS))
             if (!task.ownsList(initial)) throw VisitMismatch("请打开当前走访任务的待办页")
             val empty = pendingListEmpty(initial, ::captureList)
             if (!empty && initial.visibleList && !contract.loading(initial) && pendingListSelected(initial)) {
