@@ -35,6 +35,7 @@ internal class SurfaceVisitUiAccess(private val delegate: VisitUiAccess, private
     override val target get() = delegate.target
     override val lastClickDispatchMs get() = delegate.lastClickDispatchMs
     override suspend fun capture() = delegate.capture()
+    override suspend fun captureForm(read: VisitFormRead) = delegate.captureForm(read)
     override suspend fun captureVisitList() = delegate.captureVisitList()
     override suspend fun prepareSubmit(tree: UiTree, node: UiNode) = delegate.prepareSubmit(tree, node)
     override fun submissionPrepared(tree: UiTree, node: UiNode) = delegate.submissionPrepared(tree, node)

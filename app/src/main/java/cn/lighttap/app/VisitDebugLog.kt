@@ -88,7 +88,13 @@ class VisitDebugLog(
             if (!file.isFile) continue
             if (file.length() > maxFileBytes) { unreadable++; continue }
             file.forEachLine(Charsets.UTF_8) { line ->
-                try { events.put(JSONObject(line)) } catch (_: Exception) { unreadable++ }
+                try {
+                    events.put(JSONObject(line).apply {
+                        remove("nodes")
+                        remove("pendingTabs")
+                        remove("delta")
+                    })
+                } catch (_: Exception) { unreadable++ }
             }
         }
         return JSONObject().put("format", FORMAT).put("schema", 1).put("exportedAtMs", wallTime())

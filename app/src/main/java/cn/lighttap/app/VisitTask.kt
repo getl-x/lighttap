@@ -27,15 +27,19 @@ internal enum class VisitTask(val title: String, val id: String, private val lis
         return contract.visitButton(tree, visibleBelow = maxOf(tabsBottom, searchBottom ?: tabsBottom))
     }
 
-    fun formPublished(tree: UiTree): Boolean = when (this) {
-        POPULATION -> tree.has("新增") && tree.has("走访记录") && tree.has("正常") && tree.has("异常") &&
-            !VisitContract(tree.packageName).loading(tree)
-        HOUSING -> housingFormPublished(tree)
-        ENTERPRISE -> enterpriseFormPublished(tree)
-    }
+    fun formPublished(tree: UiTree): Boolean = try {
+        VisitContract(tree.packageName).field(tree, "检查地址")
+        expectedAddress(tree)
+        true
+    } catch (_: VisitMismatch) { false }
 
     fun formEvidence(tree: UiTree): VisitFormEvidence = when (this) {
-        POPULATION -> VisitContract(tree.packageName).formEvidence(tree)
+        POPULATION -> {
+            val contract = VisitContract(tree.packageName)
+            val name = try { hashText(contract.staticValue(tree, "r", "姓名")) } catch (_: VisitMismatch) { "" }
+            val address = try { hashText(contract.staticValue(tree, "r", "居住地址")) } catch (_: VisitMismatch) { null }
+            VisitFormEvidence(tree.windowId, name, address.takeIf { name.isNotEmpty() })
+        }
         HOUSING -> housingFormEvidence(tree)
         ENTERPRISE -> enterpriseFormEvidence(tree)
     }
@@ -48,3 +52,5 @@ internal enum class VisitTask(val title: String, val id: String, private val lis
 
     fun samePage(before: UiTree, after: UiTree): Boolean = sameVisitPage(before, after, this)
 }
+
+internal fun UiTree.matchesWindow(other: UiTree) = packageName == other.packageName && windowId == other.windowId

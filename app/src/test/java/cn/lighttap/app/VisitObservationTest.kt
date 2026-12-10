@@ -96,7 +96,9 @@ class VisitObservationTest {
         assertEquals(3, reads)
         assertEquals(3_116L, testScheduler.currentTime)
         assertTrue(events.last().ok == true)
-        assertEquals(1, events[1].delta!!.text)
+        assertEquals(false, events[1].ok)
+        assertFalse(events[1].json().has("delta"))
+        assertFalse(events[1].json().has("nodes"))
     }
 
     @Test fun twoIdenticalSlowReadsDoNotTimeOutBeforeSecondCompletes() = runTest {
@@ -117,14 +119,4 @@ class VisitObservationTest {
         assertFalse(events.any { it.ok == true })
     }
 
-    @Test fun snapshotChangeDiagnosticsContainOnlyCounts() {
-        val before = UiTree("fixture", 1, listOf(UiNode("r"), UiNode("r/secret-path", text = "private-person"), UiNode("r/remove")))
-        val after = before.copy(nodes = listOf(UiNode("r"), UiNode("r/secret-path", text = "private-address",
-            description = "private-description", selected = true, bounds = UiBox(1, 1, 5, 5)), UiNode("r/add")))
-        val delta = snapshotDelta(before, after)
-        assertEquals(1, delta.added); assertEquals(1, delta.removed); assertEquals(1, delta.text)
-        assertEquals(1, delta.description); assertEquals(1, delta.controls); assertEquals(1, delta.geometry)
-        val json = VisitDebugEvent(VisitDebugKind.STABILITY, delta = delta).json().toString()
-        assertFalse(json.contains("private-")); assertFalse(json.contains("secret-path"))
-    }
 }

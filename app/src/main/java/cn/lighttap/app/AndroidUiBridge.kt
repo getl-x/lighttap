@@ -26,6 +26,7 @@ interface VisitUiAccess {
     val target: String
     val lastClickDispatchMs: Long? get() = null
     suspend fun capture(): UiTree
+    suspend fun captureForm(read: VisitFormRead): UiTree = capture()
     suspend fun captureVisitList(): UiTree? = null
     /** Read-only preparation, before the runner writes its submission fence. */
     suspend fun prepareSubmit(tree: UiTree, node: UiNode) = Unit
@@ -64,6 +65,45 @@ internal class AndroidUiBridge(
         if (optimizeListNavigation) withContext(reader) { captureFresh(visibleList = true) } else null
 
     @Suppress("DEPRECATION")
+    override suspend fun captureForm(read: VisitFormRead): UiTree = withContext(reader) { captureFormFields(read) }
+
+    @Suppress("DEPRECATION")
+    private suspend fun captureFormFields(read: VisitFormRead): UiTree {
+        val root = root(0)
+        val handles = linkedMapOf<String, AccessibilityNodeInfo>()
+        val outline = mutableListOf<UiNode>()
+        val job = currentCoroutineContext()
+        try {
+            fun discover(node: AccessibilityNodeInfo, path: String, depth: Int) {
+                handles[path] = node
+                job.ensureActive()
+                if (depth > 60) return
+                val editable = node.isEditable
+                val label = if (editable) "" else node.text?.toString().orEmpty()
+                    .ifBlank { node.contentDescription?.toString().orEmpty() }
+                outline += UiNode(path, text = label, editable = editable,
+                    scrollable = read == VisitFormRead.LOCATE_DESCRIPTION && node.isScrollable)
+                for (i in 0 until node.childCount) {
+                    val child = if (Build.VERSION.SDK_INT >= 33) node.getChild(i, 0) else node.getChild(i)
+                    // A detached unrelated branch does not invalidate controls still published in this window.
+                    if (child != null) discover(child, "$path/$i", depth + 1)
+                }
+            }
+            discover(root, "r", 0)
+            val discovery = UiTree(target, root.windowId, outline)
+            val paths = read.controlPaths(discovery, task)
+            val nodes = outline.mapNotNull { node ->
+                when {
+                    node.path in paths -> handles.getValue(node.path).snapshot(node.path)
+                    node.editable -> node
+                    else -> null
+                }
+            }
+            return discovery.copy(nodes = withoutRedundantTextLeaves(nodes))
+        } finally { handles.values.forEach { it.recycle() } }
+    }
+
+    @Suppress("DEPRECATION")
     private suspend fun root(prefetchFlags: Int, clearCache: Boolean = true): AccessibilityNodeInfo {
         guard()
         if (clearCache && Build.VERSION.SDK_INT >= 33) service.clearCache()
@@ -96,7 +136,7 @@ internal class AndroidUiBridge(
             val job = currentCoroutineContext()
             fun walk(node: AccessibilityNodeInfo, path: String, depth: Int, web: Boolean, scrollViewport: UiBox?) {
                 job.ensureActive()
-                if (depth > 60 || nodes.size >= 6000) throw VisitMismatch("界面结构过于复杂，无法完整核验")
+                if (depth > 60) return
                 val snapshot = node.snapshot(path)
                 nodes += snapshot
                 val inWebView = visibleList && (web || snapshot.className == "android.webkit.WebView")
@@ -158,14 +198,30 @@ internal class AndroidUiBridge(
             if (!matches) throw VisitPageChangedBeforeAction()
             requested
         } else {
-            val fresh = VisitObservation { captureFresh() }.read()
+            val label = if (action == AccessibilityNodeInfo.ACTION_SET_TEXT) visitFieldLabel(tree, requested) else null
+            val read = when {
+                label == "检查地址" -> VisitFormRead.ADDRESS
+                label == "走访描述" -> VisitFormRead.DESCRIPTION
+                action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> VisitFormRead.LOCATE_DESCRIPTION
+                else -> VisitFormRead.FINISH
+            }
+            val contract = VisitContract(target)
+            val fresh = VisitObservation {
+                val current = captureFormFields(read)
+                if (label != null && !contract.hasFieldLabel(current, label) ||
+                    label == null && !contract.hasFieldLabel(current, "检查地址") && !contract.hasFieldLabel(current, "走访描述")) {
+                    throw VisitReadPending("表单仍在加载")
+                }
+                current
+            }.read()
             if (action == AccessibilityNodeInfo.ACTION_SET_TEXT) {
                 visitFieldForWrite(task, tree, requested, fresh)
             } else {
                 val matches = if (action == AccessibilityNodeInfo.ACTION_CLICK) {
                     matchesVisitFormClick(task, tree, requested, fresh)
                 } else {
-                    sameVerifiedVisitForm(task, tree, fresh) && fresh.nodes.any { it == requested }
+                    tree.matchesWindow(fresh) && requested ==
+                        descriptionScroller(fresh, descriptionField(fresh))
                 }
                 if (!matches) throw VisitPageChangedBeforeAction()
                 requested
@@ -177,13 +233,12 @@ internal class AndroidUiBridge(
             (service as? ClickAccessibilityService)?.appModel?.privateModel?.controller?.workReminderBounds()
         }
         if (action != AccessibilityNodeInfo.ACTION_SCROLL_FORWARD && (panel?.intersects(node.bounds) == true || notice?.intersects(node.bounds) == true)) throw VisitMismatch("悬浮内容遮挡目标控件，请移开或收起后继续")
-        val scopedNavigation = navigation && optimizeListNavigation && Build.VERSION.SDK_INT >= 33
-        var current = root(if (scopedNavigation) 0 else prefetch, clearCache = false)
+        var current = root(0, clearCache = false)
         try {
             if (current.packageName?.toString() != target || current.windowId != tree.windowId) throw VisitMismatch("执行前目标窗口已变化")
             val indices = node.path.split('/').drop(1).map { it.toInt() }
             for (index in indices) {
-                val child = (if (scopedNavigation && Build.VERSION.SDK_INT >= 33) current.getChild(index, 0) else current.getChild(index))
+                val child = (if (Build.VERSION.SDK_INT >= 33) current.getChild(index, 0) else current.getChild(index))
                     ?: throw VisitMismatch("目标控件已失效")
                 current.recycle(); current = child
             }

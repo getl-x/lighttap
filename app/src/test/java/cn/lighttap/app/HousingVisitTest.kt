@@ -27,6 +27,19 @@ class HousingVisitTest {
         assertThrows(VisitMismatch::class.java) { housingResidence(form("住所地址", address, "另一地址")) }
     }
 
+    @Test fun scopedAddressReadingDoesNotNeedOwnerHistoryOrDescription() {
+        val tree = editableForm().copy(nodes = editableForm().nodes.filterNot {
+            it.readableText in setOf("所有权人姓名", "所有权人电话", "测试姓名", "走访记录", "新增")
+        } + UiNode("r/answer", text = "正常", checked = true))
+        val paths = VisitFormRead.ADDRESS.controlPaths(tree, VisitTask.HOUSING)
+        val addressPage = tree.copy(nodes = tree.nodes.filter { it.path in paths })
+        assertEquals(address, housingResidence(addressPage))
+        assertTrue(VisitTask.HOUSING.formPublished(addressPage))
+        assertFalse("r/description/1" in paths)
+        assertFalse("r/answer" in paths)
+        assertFalse(addressPage.has("所有权人电话"))
+    }
+
     @Test fun addressWriteUsesTheCurrentInputAfterUnrelatedControlsRefresh() {
         val before = editableForm()
         val request = VisitContract(before.packageName).field(before, "检查地址")
@@ -56,7 +69,7 @@ class HousingVisitTest {
         }
     }
 
-    @Test fun submitStillChecksTheValuesAnswersButtonAndObstructions() {
+    @Test fun submitChecksValuesButtonAndObstructionsWithoutComparingInspectionQuestions() {
         val before = editableForm(checkAddress = address, description = VisitContract.DESCRIPTION)
         val button = VisitContract(before.packageName).submit(before)
         val shifted = before.copy(nodes = before.nodes.map {
@@ -69,7 +82,7 @@ class HousingVisitTest {
         assertFalse(VisitTask.HOUSING.samePage(before, editableForm(checkAddress = address)))
         assertFalse(VisitTask.HOUSING.samePage(before, shifted))
         assertFalse(VisitTask.HOUSING.samePage(before, obstructed))
-        assertFalse(VisitTask.HOUSING.samePage(before, answerChanged))
+        assertTrue(VisitTask.HOUSING.samePage(before, answerChanged))
     }
 
     @Test fun ignoresVisitButtonsCoveredByTheSearchBar() {
@@ -119,6 +132,55 @@ class HousingVisitTest {
         visit.scrollDescription(initial, field)
         assertEquals(1, gestures)
         assertTrue(testScheduler.currentTime in 3_500..8_000)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun descriptionMovedBetweenLocateAndWriteRecoversAfterATemporaryLoadingWindow() = runTest {
+        val fieldPath = "r/description/1"
+        val viewport = UiBox(0, 30, 360, 550)
+        val base = editableForm(checkAddress = address).let { page ->
+            page.copy(nodes = page.nodes.map { node ->
+                if (node.path == "r/description") node.copy(scrollable = true, bounds = viewport) else node
+            })
+        }
+        var form = base
+        var gestures = 0
+        var writes = 0
+        var loadingUntil = 0L
+        val ui = object : VisitUiAccess {
+            override val target = base.packageName
+            override suspend fun capture() = error("This flow must only use scoped form reads")
+            override suspend fun captureForm(read: VisitFormRead): UiTree {
+                if (testScheduler.currentTime < loadingUntil)
+                    return UiTree(target, 2, listOf(UiNode("r/loading", text = "加载中")))
+                val paths = read.controlPaths(form, VisitTask.HOUSING)
+                return form.copy(nodes = form.nodes.filter { it.path in paths })
+            }
+            override suspend fun perform(tree: UiTree, node: UiNode, action: Int, value: String?) {
+                assertEquals(AccessibilityNodeInfo.ACTION_SET_TEXT, action)
+                assertEquals(fieldPath, node.path)
+                writes++
+                form = form.copy(nodes = form.nodes.map { if (it.path == fieldPath) it.copy(text = value!!) else it })
+            }
+        }
+        val housing = AddressVisit(VisitTask.HOUSING, ui, VisitSurfaceGuard(), { _, _ ->
+            gestures++
+            loadingUntil = testScheduler.currentTime + 500
+            form = base
+        })
+        val driver = AndroidVisitDriver(ui, VisitChoiceVerifier { _, _ -> error("Population only") }, DebugVisitFence,
+            { testScheduler.currentTime }, addressVisit = housing)
+        driver.execute(VisitStep.WAIT_FORM)
+        assertFalse(driver.execute(VisitStep.LOCATE_DESCRIPTION).repeat)
+        form = base.copy(nodes = base.nodes.map {
+            if (it.path == fieldPath) it.copy(bounds = UiBox(20, 490, 320, 550)) else it
+        })
+        assertTrue(driver.execute(VisitStep.FILL_DESCRIPTION).repeat)
+        assertEquals(1, gestures)
+        assertEquals(0, writes)
+        assertFalse(driver.execute(VisitStep.FILL_DESCRIPTION).repeat)
+        assertEquals(1, gestures)
+        assertEquals(1, writes)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

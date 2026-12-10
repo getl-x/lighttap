@@ -87,11 +87,11 @@ class VisitRecord(val name: String, val address: String, val cardPath: String, v
 }
 
 internal data class VisitFormEvidence(val windowId: Int, val nameHash: String, val addressHash: String?) {
-    val recordKey: String? get() = addressHash?.let { "record:" + hashText("$nameHash:$it") }
+    val recordKey: String? get() = addressHash?.takeIf { nameHash.isNotEmpty() }?.let { "record:" + hashText("$nameHash:$it") }
     val pendingKey: String get() = recordKey ?: "form:" + hashText("$windowId:$nameHash")
 
     fun matches(other: VisitFormEvidence): Boolean =
-        windowId == other.windowId && nameHash == other.nameHash &&
+        windowId == other.windowId && (nameHash.isEmpty() || other.nameHash.isEmpty() || nameHash == other.nameHash) &&
             (addressHash == null || other.addressHash == null || addressHash == other.addressHash)
 }
 fun canonicalLabel(text: String) = text.filterNot { it.isWhitespace() }
@@ -148,6 +148,8 @@ class VisitContract(val target: String) {
         val nodes = tree.nodes.filter { !it.editable && isLabel(it.readableText, label) }
         return nodes.filter { node -> nodes.none { other -> other.path.startsWith(node.path + "/") } }
     }
+    internal fun hasFieldLabel(tree: UiTree, label: String) = labels(tree, label).isNotEmpty()
+
     fun field(tree: UiTree, label: String): UiNode {
         val labelNode = labels(tree, label).singleOrNull() ?: throw VisitMismatch("字段标签缺失或不唯一：$label")
         val fieldLabels = setOf("检查地址", "走访描述", "居住地址", "姓名", "身份证")

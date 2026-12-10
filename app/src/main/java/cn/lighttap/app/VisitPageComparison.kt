@@ -1,8 +1,10 @@
 package cn.lighttap.app
 
 internal fun sameVisitPage(before: UiTree, after: UiTree, task: VisitTask = VisitTask.POPULATION): Boolean {
-    if (before.packageName != after.packageName || before.windowId != after.windowId) return false
-    if (before.has("新增") || after.has("新增")) return sameVisitSubmission(task, before, after)
+    if (!before.matchesWindow(after)) return false
+    val contract = VisitContract(before.packageName)
+    if (contract.hasFieldLabel(before, "检查地址") || contract.hasFieldLabel(after, "检查地址"))
+        return sameVisitSubmission(task, before, after)
     if (before == after) return true
     if (task.usesAddressForm) return false
     val oldKey = listKey(before) ?: return false
@@ -12,8 +14,7 @@ internal fun sameVisitPage(before: UiTree, after: UiTree, task: VisitTask = Visi
 
 internal fun sameVisitFormContents(task: VisitTask, before: UiTree, after: UiTree): Boolean = try {
     val contract = VisitContract(before.packageName)
-    before.packageName == after.packageName && task.formEvidence(before).matches(task.formEvidence(after)) &&
-        (task.usesAddressForm || contract.normalState(before) == contract.normalState(after)) &&
+    before.matchesWindow(after) && task.formEvidence(before).matches(task.formEvidence(after)) &&
         contract.fieldValue(before, "检查地址") == contract.fieldValue(after, "检查地址") &&
         contract.fieldValue(before, "走访描述") == contract.fieldValue(after, "走访描述")
 } catch (_: VisitMismatch) { false }
@@ -21,6 +22,10 @@ internal fun sameVisitFormContents(task: VisitTask, before: UiTree, after: UiTre
 internal fun sameVerifiedVisitForm(task: VisitTask, before: UiTree, after: UiTree): Boolean {
     if (!sameVisitFormContents(task, before, after)) return false
     if (task.usesAddressForm) return true
+    return sameNormalChoice(before, after)
+}
+
+private fun sameNormalChoice(before: UiTree, after: UiTree): Boolean {
     val contract = VisitContract(before.packageName)
     return try {
         when (contract.normalState(after)) {
@@ -35,19 +40,30 @@ internal fun sameVerifiedVisitForm(task: VisitTask, before: UiTree, after: UiTre
     } catch (_: VisitMismatch) { false }
 }
 
-/** Re-find the field by label when the WebView renumbers its path. */
-internal fun visitFieldForWrite(task: VisitTask, before: UiTree, requested: UiNode, after: UiTree): UiNode {
-    if (!sameVerifiedVisitForm(task, before, after)) throw VisitPageChangedBeforeAction()
+internal fun visitFieldLabel(before: UiTree, requested: UiNode): String {
     val contract = VisitContract(before.packageName)
-    val label = when (requested) {
-        contract.field(before, "检查地址") -> "检查地址"
-        contract.field(before, "走访描述") -> "走访描述"
-        else -> throw VisitPageChangedBeforeAction()
+    for (label in listOf("检查地址", "走访描述")) {
+        val field = try { contract.field(before, label) } catch (_: VisitMismatch) { null }
+        if (field == requested) return label
     }
+    throw VisitPageChangedBeforeAction()
+}
+
+/** Re-find the current input without comparing other inputs or form rows. */
+internal fun visitFieldForWrite(task: VisitTask, before: UiTree, requested: UiNode, after: UiTree): UiNode {
+    if (!before.matchesWindow(after)) throw VisitPageChangedBeforeAction()
+    val contract = VisitContract(before.packageName)
+    val label = visitFieldLabel(before, requested)
     val field = contract.field(after, label)
-    if (!visitFieldFullyVisible(after, field, task.usesAddressForm)) {
-        throw VisitMismatch("输入框未完整显示，已暂停且未输入")
+    if (contract.value(field) != contract.value(requested)) throw VisitPageChangedBeforeAction()
+    if (label == "检查地址" && task.usesAddressForm) {
+        val original = try { task.expectedAddress(before) } catch (_: VisitMismatch) { null }
+        val current = try { task.expectedAddress(after) } catch (_: VisitMismatch) { null }
+        if (current != null && current != original) throw VisitPageChangedBeforeAction()
     }
+    if (label == "走访描述" && task == VisitTask.POPULATION &&
+        !sameNormalChoice(before, after)) throw VisitPageChangedBeforeAction()
+    if (!visitFieldFullyVisible(after, field, task.usesAddressForm)) throw VisitFieldNotVisible()
     return field
 }
 
@@ -56,8 +72,7 @@ private fun sameVisitSubmission(task: VisitTask, before: UiTree, after: UiTree):
     return try {
         val contract = VisitContract(before.packageName)
         val button = contract.submit(before)
-        fun answers(tree: UiTree) = tree.nodes.filter { it.selected || it.checked }
-        contract.submit(after) == button && (!task.usesAddressForm || answers(before) == answers(after)) &&
+        contract.submit(after) == button &&
             sameVisitClickArea(before, after, button)
     } catch (_: VisitMismatch) { false }
 }

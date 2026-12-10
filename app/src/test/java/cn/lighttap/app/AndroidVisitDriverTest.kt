@@ -666,7 +666,7 @@ class AndroidVisitDriverTest {
         assertTrue(job.isActive); assertTrue(driver.pendingSubmission); assertTrue(ui.actions.isEmpty())
         job.cancelAndJoin()
     }
-    @Test fun abnormalWithChangedFieldsReportsStateBeforeFieldMismatch() = runTest {
+    @Test fun locatingDescriptionDoesNotCheckThePopulationChoiceThatBlocksWritingIt() = runTest {
         val ui = Ui { testScheduler.currentTime }
         var visual = false
         val driver = AndroidVisitDriver(ui, VisitChoiceVerifier { _, _ ->
@@ -674,8 +674,10 @@ class AndroidVisitDriverTest {
             throw VisitMismatch("视觉核验发现异常被选中，禁止继续")
         }, Fence(), { testScheduler.currentTime })
         driver.execute(VisitStep.FIND_LIST); driver.execute(VisitStep.OPEN_FORM)
-        ui.form = ui.form.copy(nodes = ui.form.nodes.filterNot { it.path == "r/4/1" }.map { if (it.path == "r/6") it.copy(selected = false) else it })
-        for (step in listOf(VisitStep.WAIT_FORM, VisitStep.VERIFY_FORM, VisitStep.LOCATE_DESCRIPTION, VisitStep.FILL_ADDRESS)) {
+        driver.execute(VisitStep.WAIT_FORM)
+        ui.form = ui.form.copy(nodes = ui.form.nodes.map { if (it.path == "r/6") it.copy(selected = false) else it })
+        assertFalse(driver.execute(VisitStep.LOCATE_DESCRIPTION).repeat)
+        for (step in listOf(VisitStep.VERIFY_FORM, VisitStep.FILL_DESCRIPTION)) {
             try { driver.execute(step); fail("Abnormal must stop") } catch (e: VisitMismatch) { assertTrue(e.reason.contains("异常被选中")) }
         }
         try { driver.probe(); fail("Probe must report abnormal") } catch (e: VisitMismatch) { assertTrue(e.reason.contains("异常被选中")) }

@@ -14,17 +14,19 @@ class DiagnosedVisitUiAccess(
     override suspend fun prepareSubmit(tree: UiTree, node: UiNode) = delegate.prepareSubmit(tree, node)
     override fun submissionPrepared(tree: UiTree, node: UiNode) = delegate.submissionPrepared(tree, node)
     override fun discardSubmit() = delegate.discardSubmit()
-    override suspend fun capture(): UiTree = checkNotNull(capture(delegate::capture))
-    override suspend fun captureVisitList(): UiTree? = capture(delegate::captureVisitList)
-    private suspend fun capture(read: suspend () -> UiTree?): UiTree? {
+    override suspend fun capture(): UiTree = checkNotNull(capture(read = delegate::capture))
+    override suspend fun captureForm(read: VisitFormRead): UiTree =
+        checkNotNull(capture(formRead = true) { delegate.captureForm(read) })
+    override suspend fun captureVisitList(): UiTree? = capture(read = delegate::captureVisitList)
+    private suspend fun capture(formRead: Boolean = false, read: suspend () -> UiTree?): UiTree? {
         val start = now()
         try {
             val tree = read() ?: return null
-            val tabs = tree.exact("待办", true)
+            val pending = if (formRead) null else tree.exact("待办", true).singleOrNull()
             diagnostics.record(VisitDebugEvent(VisitDebugKind.CAPTURE, durationMs = now() - start,
-                nodes = tree.nodes.size, window = tree.windowId, targetMatches = tree.packageName == target,
-                pendingTabs = tabs.size, pendingSelected = tabs.singleOrNull()?.let { tab -> tree.ancestors(tab).take(3).any { it.selected || it.checked } },
-                form = tree.has("新增"), loading = VisitContract(target).loading(tree), ok = true))
+                window = tree.windowId, targetMatches = tree.packageName == target,
+                pendingSelected = pending?.let { tab -> tree.ancestors(tab).take(3).any { it.selected || it.checked } },
+                loading = if (formRead) null else VisitContract(target).loading(tree), ok = true))
             return tree
         } catch (e: Exception) {
             diagnostics.record(VisitDebugEvent(VisitDebugKind.CAPTURE, durationMs = now() - start, ok = false,

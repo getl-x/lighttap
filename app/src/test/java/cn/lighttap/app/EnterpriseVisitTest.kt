@@ -19,7 +19,7 @@ class EnterpriseVisitTest {
             enterpriseFormEvidence(form("测试办公楼 2 层", "另一机构")).recordKey)
     }
 
-    @Test fun enterpriseUsesCurrentFieldButStillChecksInstitutionAndAddress() {
+    @Test fun addressWriteIgnoresInstitutionRefreshButRejectsAChangedSourceAddress() {
         val task = VisitTask.ENTERPRISE
         val address = "测试办公楼 2 层"
         val base = form(address)
@@ -42,7 +42,11 @@ class EnterpriseVisitTest {
                 if (it.path == path) it.copy(text = text) else it
             })
             assertFalse(task.samePage(before, changed))
-            assertThrows(VisitMismatch::class.java) { visitFieldForWrite(task, before, field, changed) }
+            if (path == "r/value") {
+                assertThrows(VisitMismatch::class.java) { visitFieldForWrite(task, before, field, changed) }
+            } else {
+                assertEquals(current, visitFieldForWrite(task, before, field, changed))
+            }
         }
     }
 

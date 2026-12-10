@@ -1,9 +1,5 @@
 package cn.lighttap.app
 
-internal fun enterpriseFormPublished(tree: UiTree): Boolean =
-    tree.has("新增") && tree.has("走访记录") && enterpriseRows(tree, "组织机构名称").isNotEmpty() && tree.has("走访描述") &&
-        !VisitContract(tree.packageName).loading(tree)
-
 private fun enterpriseRows(tree: UiTree, label: String): List<UiNode> {
     val matches = tree.nodes.filter {
         !it.editable && canonicalLabel(it.readableText).substringBefore('：').substringBefore(':') == label
@@ -24,11 +20,11 @@ internal fun enterpriseAddress(tree: UiTree): String {
 }
 
 internal fun enterpriseFormEvidence(tree: UiTree): VisitFormEvidence {
-    if (!enterpriseFormPublished(tree)) throw VisitMismatch("不是预期的企业走访表单")
-    if (enterpriseRows(tree, "组织机构名称").size != 1) throw VisitMismatch("无法唯一核对企业机构名称")
     val contract = VisitContract(tree.packageName)
-    val name = contract.staticValue(tree, "r", "组织机构名称")
-    return VisitFormEvidence(tree.windowId, hashText("企业走访:$name"), hashText(enterpriseAddress(tree)))
+    val name = try { hashText("企业走访:" + contract.staticValue(tree, "r", "组织机构名称")) }
+    catch (_: VisitMismatch) { "" }
+    val address = try { hashText(enterpriseAddress(tree)) } catch (_: VisitMismatch) { null }
+    return VisitFormEvidence(tree.windowId, name, address)
 }
 
 private val enterpriseProgress = Regex("""([0-9]{1,7})/([0-9]{1,7})""")

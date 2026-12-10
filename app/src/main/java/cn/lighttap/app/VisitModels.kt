@@ -59,6 +59,7 @@ class VisitNavigationRejected : VisitMismatch("系统未接受走访控件点击
 /** Validation rejected the operation before any input was dispatched. */
 open class VisitPreActionMismatch(reason: String) : VisitMismatch(reason)
 internal class VisitPageChangedBeforeAction : VisitPreActionMismatch("执行前页面发生变化，已暂停")
+internal class VisitFieldNotVisible : VisitPreActionMismatch("输入框未完整显示，已暂停且未输入")
 /** Only an inconclusive pixel classification can be re-observed; explicit abnormal states cannot. */
 class VisitChoiceUncertain : VisitMismatch("选中样式不匹配或被遮挡，视觉核验不确定，已暂停")
 data class VisitEffect(val repeat: Boolean = false, val message: String = "已核验", val emptyList: Boolean = false)

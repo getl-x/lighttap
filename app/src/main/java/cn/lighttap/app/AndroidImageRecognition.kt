@@ -83,7 +83,7 @@ internal class AndroidImageRecognition(private val service: AccessibilityService
             bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
             val listClear = if (navigation) clearList(tree, pixels, bitmap.width, bitmap.height) else false
             val normal = if (!navigation && task.usesAddressForm) {
-                task.formPublished(tree) && clearSurface(pixels, bitmap.width, bitmap.height, (bitmap.height * .26).toInt())
+                clearSurface(pixels, bitmap.width, bitmap.height, (bitmap.height * .26).toInt())
             } else if (!navigation) {
                 val contract = VisitContract(tree.packageName)
                 // Preserve the existing state contract: an explicit selected
@@ -190,6 +190,7 @@ internal class AndroidImageVisitUiAccess(
         }
     }, ::tap, SystemClock::elapsedRealtime, clickGuard, recheck = { attempt -> native.foreground.afterRecheck { attempt() } })
     override suspend fun capture() = native.capture()
+    override suspend fun captureForm(read: VisitFormRead) = native.captureForm(read)
     override suspend fun captureVisitList() = native.captureVisitList()
     override fun discardSubmit() { prepared = null }
     override fun submissionPrepared(tree: UiTree, node: UiNode): Boolean {
@@ -254,9 +255,10 @@ internal class AndroidImageVisitUiAccess(
         }
     }
     suspend fun probe() {
-        val tree = native.capture()
         val contract = VisitContract(target)
-        if (!tree.has("新增")) {
+        val form = native.captureForm(VisitFormRead.FINISH)
+        if (!contract.hasFieldLabel(form, "检查地址")) {
+            val tree = native.captureVisitList() ?: native.capture()
             if (!task.ownsList(tree) || (task.usesAddressForm && !task.pendingPage(tree)))
                 throw VisitMismatch("请打开当前走访任务的待办页")
             val button = task.visitButton(tree)
@@ -264,9 +266,9 @@ internal class AndroidImageVisitUiAccess(
                 throw VisitMismatch(VISIT_BUTTONS_MISSING)
             return
         }
-        val node = contract.submit(tree)
-        val screen = tree.nodes.firstOrNull()?.bounds ?: throw VisitMismatch("无法读取当前界面")
-        surface.clear(listOf(screen)) { ocr.read(tree, node, false, task) }
+        val node = contract.submit(form)
+        val screen = form.node("r").bounds
+        surface.clear(listOf(screen)) { ocr.read(form, node, false, task) }
     }
     private suspend fun tap(tree: UiTree, box: UiBox) {
         native.gestureIfTarget(tree, box.centerPoint()) { lastClickDispatchMs = it }

@@ -17,7 +17,7 @@ class VisitDebugLogTest {
     @Test fun rotationBoundsDiskAndRestoresEventsAcrossLoggerRecreation() = runTest {
         val dir = temporary.newFolder("log")
         val logger = VisitDebugLog(dir, backgroundScope, { 123L }, { 456L }, maxFileBytes = 640)
-        repeat(80) { logger.record(VisitDebugEvent(VisitDebugKind.CAPTURE, nodes = it, durationMs = 20)) }
+        repeat(80) { logger.record(VisitDebugEvent(VisitDebugKind.CAPTURE, durationMs = 20)) }
         val first = JSONObject(logger.snapshot(environment()).toString(Charsets.UTF_8))
         val events = first.getJSONArray("events")
         assertEquals(0L, first.getLong("droppedThisProcess"))
@@ -27,6 +27,16 @@ class VisitDebugLogTest {
         val restored = VisitDebugLog(dir, backgroundScope)
         val second = JSONObject(restored.snapshot(environment()).toString(Charsets.UTF_8))
         assertEquals(events.toString(), second.getJSONArray("events").toString())
+    }
+
+    @Test fun previousVersionsControlCountsAreOmittedFromNewExports() = runTest {
+        val dir = temporary.newFolder("legacy")
+        File(dir, "current.jsonl").writeText("""{"kind":"CAPTURE","nodes":97,"pendingTabs":1,"delta":{"added":38}}""" + "\n")
+        val logger = VisitDebugLog(dir, backgroundScope)
+        val events = JSONObject(logger.snapshot(environment()).toString(Charsets.UTF_8)).getJSONArray("events")
+        val event = events.getJSONObject(0)
+        assertEquals("CAPTURE", event.getString("kind"))
+        for (field in listOf("nodes", "pendingTabs", "delta")) assertFalse(event.has(field))
     }
 
     @Test fun unknownExceptionTextAndBusinessValuesNeverReachExport() = runTest {

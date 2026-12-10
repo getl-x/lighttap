@@ -84,15 +84,9 @@ internal class ImageClickGuard(target: String, private val task: VisitTask = Vis
             if (old.fingerprint != fresh.fingerprint) throw VisitMismatch("顶部记录变化，禁止点击")
             original = before.node(old.actionPath); current = after.node(fresh.actionPath)
         } else {
-            for (tree in listOf(before, after)) {
-                if (task.usesAddressForm) {
-                    task.formEvidence(tree)
-                    contract.verifyValues(tree, task.expectedAddress(tree))
-                } else {
-                    contract.form(tree, null, visualFallback = true)
-                    contract.verifyValues(tree)
-                }
-            }
+            val address = contract.fieldValue(before, "检查地址")
+            if (address.isBlank()) throw VisitMismatch("两字段回读校验不一致，禁止提交")
+            contract.verifyValues(after, address)
             original = contract.submit(before); current = contract.submit(after)
         }
         if (expected != original || !current.visible || !current.enabled || !current.bounds.nonEmpty)
@@ -113,7 +107,9 @@ internal class ImageClickFlow(
 ) {
     suspend fun prepare(tree: UiTree, node: UiNode, navigation: Boolean): PreparedImageClick {
         try {
-            val before = VisitObservation(capture = native::capture).read()
+            val before = VisitObservation {
+                if (navigation) native.capture() else native.captureForm(VisitFormRead.FINISH)
+            }.read()
             val current = guard.reacquire(tree, node, before, navigation)
             val evidence = read(before, current, navigation)
             ImageClickLocator.validate(evidence, current.bounds, navigation, now())
@@ -126,7 +122,7 @@ internal class ImageClickFlow(
         var observed = false
         recheck {
             currentCoroutineContext().ensureActive()
-            val after = try { native.capture() }
+            val after = try { if (plan.navigation) native.capture() else native.captureForm(VisitFormRead.FINISH) }
             catch (pending: VisitReadPending) { throw pending }
             catch (error: VisitMismatch) { throw VisitPreActionMismatch(error.reason) }
             val evidence = try {
@@ -156,6 +152,7 @@ internal class SelectedVisitUiAccess(private val selected: () -> VisitRecognitio
     override val target get() = controls.target
     override val lastClickDispatchMs get() = active.lastClickDispatchMs
     override suspend fun capture() = active.capture()
+    override suspend fun captureForm(read: VisitFormRead) = active.captureForm(read)
     override suspend fun captureVisitList() = active.captureVisitList()
     override suspend fun prepareSubmit(tree: UiTree, node: UiNode) = active.prepareSubmit(tree, node)
     override fun submissionPrepared(tree: UiTree, node: UiNode) = active.submissionPrepared(tree, node)

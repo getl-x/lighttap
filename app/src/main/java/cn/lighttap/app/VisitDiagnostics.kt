@@ -27,10 +27,8 @@ data class VisitDebugEvent(
     val pending: Boolean? = null,
     val durationMs: Long? = null,
     val waitMs: Long? = null,
-    val nodes: Int? = null,
     val window: Int? = null,
     val targetMatches: Boolean? = null,
-    val pendingTabs: Int? = null,
     val pendingSelected: Boolean? = null,
     val form: Boolean? = null,
     val loading: Boolean? = null,
@@ -49,7 +47,6 @@ data class VisitDebugEvent(
     val navigation: Boolean? = null,
     val ok: Boolean? = null,
     val reason: String? = null,
-    val delta: VisitSnapshotDelta? = null,
     val recognition: VisitRecognition? = null,
 ) {
     internal fun json(): JSONObject = JSONObject().apply {
@@ -58,9 +55,9 @@ data class VisitDebugEvent(
         execution?.let { put("execution", it.name) }; runMode?.let { put("runMode", it.name) }
         limit?.let { put("limit", it) }; rounds?.let { put("rounds", it) }
         pending?.let { put("pendingSubmission", it) }; durationMs?.let { put("durationMs", it.coerceAtLeast(0)) }
-        waitMs?.let { put("waitMs", it.coerceAtLeast(0)) }; nodes?.let { put("nodes", it) }
+        waitMs?.let { put("waitMs", it.coerceAtLeast(0)) }
         window?.let { put("window", it) }; targetMatches?.let { put("targetMatches", it) }
-        pendingTabs?.let { put("pendingTabs", it) }; pendingSelected?.let { put("pendingSelected", it) }
+        pendingSelected?.let { put("pendingSelected", it) }
         form?.let { put("form", it) }; loading?.let { put("loading", it) }; records?.let { put("records", it) }
         previousRecords?.let { put("previousRecords", it) }; listChanged?.let { put("listChanged", it) }
         topUnchanged?.let { put("topUnchanged", it) }; oldPresent?.let { put("oldPresent", it) }
@@ -71,9 +68,6 @@ data class VisitDebugEvent(
         navigation?.let { put("navigation", it) }
         recognition?.let { put("recognitionMode", it.name) }
         reason?.let { put("reason", safeVisitDebugReason(it)) }
-        delta?.let { put("delta", JSONObject().put("added", it.added).put("removed", it.removed)
-            .put("text", it.text).put("description", it.description).put("geometry", it.geometry)
-            .put("controls", it.controls).put("structure", it.structure).put("windowChanged", it.windowChanged)) }
     }
 }
 
@@ -130,7 +124,7 @@ private val DEBUG_REASONS = setOf(
     "仍有未确认提交，不能以空列表结束", "空列表画面尚未稳定，请查看后继续", "本条存在未确认提交，禁止再次处理",
     "检测到待办空状态，等待复核", "待办列表仍在刷新或无法确认，请刷新后继续", "待办暂未显示记录，未达到指定轮数",
     "顶部记录变化，禁止点击", "缺少本轮记录，不能操作", "缺少本轮记录，不能继续", "缺少本轮记录，不能选择",
-    "表单仍在加载", "不是预期的新增表单", "表单记录与所选卡片不一致", "状态控件持续变化，请查看后继续",
+    "表单仍在加载", "表单控件暂不可读取，请查看后继续", "不是预期的新增表单", "表单记录与所选卡片不一致", "状态控件持续变化，请查看后继续",
     "户籍状态异常，禁止继续", "户籍状态明确异常，已暂停", "户籍状态异常或无法确认选中正常",
     "无法唯一识别正常选项", "户籍状态结构不匹配", "状态选中标记矛盾，已暂停", "状态控件缺失或不唯一",
     "选中样式不匹配或被遮挡，视觉核验不确定，已暂停", "视觉核验发现异常被选中，禁止继续",
