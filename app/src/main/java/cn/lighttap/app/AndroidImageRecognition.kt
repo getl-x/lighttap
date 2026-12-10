@@ -243,7 +243,7 @@ internal class AndroidImageVisitUiAccess(
         surface.clear(listOf(image.bounds)) {
             var candidate = image
             native.foreground.afterRecheck {
-                val fresh = native.capture()
+                val fresh = if (tree.visibleList) native.captureVisitList() ?: native.capture() else native.capture()
                 if (!task.samePage(tree, fresh))
                     throw VisitPreActionMismatch("执行前页面发生变化，已暂停")
                 if (SystemClock.elapsedRealtime() - candidate.capturedAt !in 0..ImageClickLocator.MAX_AGE_MS) {

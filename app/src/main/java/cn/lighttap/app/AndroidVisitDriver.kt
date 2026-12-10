@@ -13,6 +13,7 @@ private const val PENDING_LIST_INITIAL_READ_TIMEOUT_MS = 6_000L
 private const val PENDING_LIST_POLL_MS = 1_000L
 private const val PENDING_EMPTY_CONFIRM_MS = 5_000L
 private const val PENDING_LIST_RECHECK_MS = 12_000L
+internal const val FORM_READ_TIMEOUT_MS = 8_000L
 
 interface VisitSubmissionFence {
     val hash: String?
@@ -135,6 +136,25 @@ class AndroidVisitDriver internal constructor(
     }
     private fun evidence(tree: UiTree) = task.formEvidence(tree)
     private fun expectedAddress(tree: UiTree) = task.expectedAddress(tree)
+    private fun addressForWrite(tree: UiTree): String {
+        val cached = formAddress
+        val published = try { expectedAddress(tree) } catch (error: VisitMismatch) { return cached ?: throw error }
+        if (cached == null) return published
+        if (task == VisitTask.HOUSING) {
+            val current = housingFormEvidence(tree)
+            if (current.addressHash == null) return cached
+            // A value can publish after its label. Adopt the first real address
+            // before any write, while still rejecting a different known address.
+            if (formIdentity?.addressHash == null) {
+                formIdentity = current
+                formAddress = published
+                requireNewForm()
+                return published
+            }
+        }
+        if (published != cached) throw VisitMismatch("运行期间表单记录已变化，已暂停")
+        return cached
+    }
     private fun verifyValues(tree: UiTree) = contract.verifyValues(tree, formAddress ?: expectedAddress(tree))
     override val recoveryStep: VisitStep? get() = when { pendingSubmission || debugReturning -> VisitStep.WAIT_LIST; retryOpening -> VisitStep.OPEN_FORM; opening -> VisitStep.WAIT_FORM; else -> null }
     override val pendingSubmission: Boolean get() = fence.hash != null
@@ -154,7 +174,10 @@ class AndroidVisitDriver internal constructor(
         val tree = bridge.captureForm(read)
         val fieldReady = try {
             contract.field(tree, label)
-            if (read == VisitFormRead.FINISH) contract.field(tree, "走访描述")
+            if (read == VisitFormRead.FINISH) {
+                contract.field(tree, "走访描述")
+                if (debugging) debugVisitBackButton(tree) else contract.submit(tree)
+            }
             true
         } catch (_: VisitMismatch) { false }
         val canFindByScrolling = allowScroll && !contract.hasFieldLabel(tree, label) &&
@@ -166,7 +189,7 @@ class AndroidVisitDriver internal constructor(
         if (formIdentity?.windowId?.let { it != tree.windowId } == true)
             throw VisitMismatch("运行期间表单记录已变化，已暂停")
         tree
-    }.read(listReadTimeoutMs)
+    }.read(maxOf(listReadTimeoutMs, FORM_READ_TIMEOUT_MS))
     override val submissionPreparationLeadMs get() = (preparationMs + 250).coerceIn(500, 8_000)
     override fun invalidatePrepared() {
         preparedVisit = null
@@ -281,12 +304,7 @@ class AndroidVisitDriver internal constructor(
             retryOpening = false
             VisitEffect(message = if (task == VisitTask.POPULATION) "已核验当前表单、字段和正常状态" else "已核验${task.title}表单")
         }
-        VisitStep.FILL_ADDRESS -> fill("检查地址", VisitFormRead.ADDRESS) { tree ->
-            val address = formAddress
-            val published = try { expectedAddress(tree) } catch (e: VisitMismatch) { address ?: throw e }
-            if (address != null && published != address) throw VisitMismatch("运行期间表单记录已变化，已暂停")
-            published
-        }
+        VisitStep.FILL_ADDRESS -> fill("检查地址", VisitFormRead.ADDRESS, ::addressForWrite)
         VisitStep.LOCATE_DESCRIPTION -> {
             val tree = readForm(VisitFormRead.LOCATE_DESCRIPTION, "走访描述", allowScroll = true)
             val field = descriptionField(tree)
@@ -383,6 +401,12 @@ class AndroidVisitDriver internal constructor(
         var current = tree
         repeat(3) { attempt ->
             if (read != VisitFormRead.DESCRIPTION) checkFormIdentity(current)
+            if (current.exact("正常").size != 1 || current.exact("异常").size != 1) {
+                if (attempt == 2) contract.normalState(current)
+                delay(350)
+                current = readForm(read, if (read == VisitFormRead.DESCRIPTION) "走访描述" else "检查地址")
+                return@repeat
+            }
             val state = contract.normalState(current)
             diagnostics.record(VisitDebugEvent(VisitDebugKind.CHOICE_CHECK, choice = state, attempt = attempt + 1))
             when (state) {
@@ -406,7 +430,17 @@ class AndroidVisitDriver internal constructor(
             if (read != VisitFormRead.DESCRIPTION) checkFormIdentity(observed)
             // Ignore unrelated WebView changes, but never reuse a visual result
             // if the window or either choice control has moved/changed.
-            if (observed.windowId == current.windowId && contract.choiceButton(observed, "正常") == normal && contract.choiceButton(observed, "异常") == abnormal) return observed
+            if (observed.windowId == current.windowId &&
+                observed.exact("正常").size == 1 && observed.exact("异常").size == 1) {
+                when (contract.normalState(observed)) {
+                    ChoiceResult.ABNORMAL -> throw VisitMismatch("户籍状态异常，禁止继续")
+                    ChoiceResult.NORMAL -> return observed
+                    ChoiceResult.UNKNOWN -> if (
+                        contract.choiceButton(observed, "正常").bounds == normal.bounds &&
+                        contract.choiceButton(observed, "异常").bounds == abnormal.bounds
+                    ) return observed
+                }
+            }
             current = observed
         }
         throw VisitMismatch("状态控件持续变化，请查看后继续")
@@ -454,7 +488,7 @@ class AndroidVisitDriver internal constructor(
             if (field == null || !fullyVisible(tree, field)) return locateDescriptionAgain(label)
             if (task == VisitTask.POPULATION) tree = verifyNormal(tree, read)
         }
-        val value = expectedValue(tree)
+        var value = expectedValue(tree)
         try {
             try {
                 writeFieldIfNeeded(tree, label, value)
@@ -463,7 +497,8 @@ class AndroidVisitDriver internal constructor(
                     checkFormIdentity(readForm(VisitFormRead.OPEN))
                 }
                 var refreshed = readForm(read, label)
-                if (!tree.matchesWindow(refreshed) || expectedValue(refreshed) != value) throw changed
+                if (!tree.matchesWindow(refreshed)) throw changed
+                value = expectedValue(refreshed)
                 if (description && task == VisitTask.POPULATION) refreshed = verifyNormal(refreshed, read)
                 writeFieldIfNeeded(refreshed, label, value)
             }
@@ -504,11 +539,7 @@ class AndroidVisitDriver internal constructor(
         task.ownsList(tree) && (visitButton(tree) != null || bridge.findVisitImage(tree) != null)
 
     private suspend fun pendingListEmpty(initial: UiTree, capture: suspend () -> UiTree = bridge::capture): Boolean {
-        // A button pair or image can be visible before WebView exposes the tabs.
-        if (!pendingListSelected(initial)) {
-            if (hasVisitButtons(initial)) return false
-            throw VisitMismatch(VISIT_BUTTONS_MISSING)
-        }
+        if (initial.has("新增")) throw VisitMismatch(VISIT_BUTTONS_MISSING)
         val started = now()
         var tree: UiTree? = initial
         var emptySince: Pair<Int, Long>? = null
@@ -527,7 +558,7 @@ class AndroidVisitDriver internal constructor(
                     reason = "检测到待办空状态，等待复核"))
             } else {
                 emptySince = null
-                if (page != null && pendingListSelected(page) && !contract.loading(page) && hasVisitButtons(page)) return false
+                if (page != null && !contract.loading(page) && hasVisitButtons(page)) return false
             }
             delay(PENDING_LIST_POLL_MS)
             tree = try { capture() } catch (_: VisitReadPending) { null }
@@ -562,7 +593,7 @@ class AndroidVisitDriver internal constructor(
         while (true) {
             val started = now()
             returnChecks++
-            val tree = try { bridge.capture() } catch (_: VisitReadPending) { null }
+            val tree = try { captureList() } catch (_: VisitReadPending) { null }
             // The empty placeholder can establish that navigation returned to pending.
             // FIND_LIST independently checks whether the rows have finished publishing.
             val ready = tree != null && !contract.loading(tree) && (emptyPendingList(tree) || hasVisitButtons(tree))
@@ -583,7 +614,7 @@ class AndroidVisitDriver internal constructor(
             diagnostics.record(VisitDebugEvent(VisitDebugKind.NAVIGATION_CHECK, step = VisitStep.WAIT_FORM,
                 durationMs = now() - waitStarted, form = form))
             if (form) return tree
-            if (now() - waitStarted >= 5_000) {
+            if (now() - waitStarted >= 5_000 && !tree.has("新增") && !contract.hasFieldLabel(tree, "检查地址")) {
                 val list = readList()
                 if (contract.loading(list) || !hasVisitButtons(list)) { delay(100); continue }
                 opening = false

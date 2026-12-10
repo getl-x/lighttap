@@ -208,23 +208,31 @@ internal class AndroidUiBridge(
             val contract = VisitContract(target)
             val fresh = VisitObservation {
                 val current = captureFormFields(read)
-                if (label != null && !contract.hasFieldLabel(current, label) ||
-                    label == null && !contract.hasFieldLabel(current, "检查地址") && !contract.hasFieldLabel(current, "走访描述")) {
+                val ready = try {
+                    if (label != null) contract.field(current, label)
+                    else if (action == AccessibilityNodeInfo.ACTION_CLICK) {
+                        contract.field(current, "检查地址")
+                        contract.field(current, "走访描述")
+                        val submit = try { contract.submit(tree) } catch (_: VisitMismatch) { null }
+                        if (requested == submit) contract.submit(current) else debugVisitBackButton(current)
+                    } else if (!contract.hasFieldLabel(current, "检查地址") && !contract.hasFieldLabel(current, "走访描述"))
+                        throw VisitReadPending("表单仍在加载")
+                    true
+                } catch (_: VisitMismatch) { false }
+                if (!ready) {
                     throw VisitReadPending("表单仍在加载")
                 }
                 current
-            }.read()
+            }.read(maxOf(navigationReadTimeoutMs, FORM_READ_TIMEOUT_MS))
             if (action == AccessibilityNodeInfo.ACTION_SET_TEXT) {
-                visitFieldForWrite(task, tree, requested, fresh)
+                visitFieldForWrite(task, tree, requested, fresh, value)
+            } else if (action == AccessibilityNodeInfo.ACTION_CLICK) {
+                currentVisitFormClick(task, tree, requested, fresh) ?: throw VisitPageChangedBeforeAction()
             } else {
-                val matches = if (action == AccessibilityNodeInfo.ACTION_CLICK) {
-                    matchesVisitFormClick(task, tree, requested, fresh)
-                } else {
-                    tree.matchesWindow(fresh) && requested ==
-                        descriptionScroller(fresh, descriptionField(fresh))
-                }
-                if (!matches) throw VisitPageChangedBeforeAction()
-                requested
+                val scroller = descriptionScroller(fresh, descriptionField(fresh))
+                if (!tree.matchesWindow(fresh) || requested.copy(path = "") != scroller.copy(path = ""))
+                    throw VisitPageChangedBeforeAction()
+                scroller
             }
         }
         if (!node.visible || !node.enabled || !node.bounds.nonEmpty) throw VisitMismatch("目标控件不可操作")
@@ -239,12 +247,12 @@ internal class AndroidUiBridge(
             val indices = node.path.split('/').drop(1).map { it.toInt() }
             for (index in indices) {
                 val child = (if (Build.VERSION.SDK_INT >= 33) current.getChild(index, 0) else current.getChild(index))
-                    ?: throw VisitMismatch("目标控件已失效")
+                    ?: throw VisitReadPending("目标控件已失效")
                 current.recycle(); current = child
             }
-            if (current.text?.toString().orEmpty() != node.text || current.contentDescription?.toString().orEmpty() != node.description || current.viewIdResourceName.orEmpty() != node.viewId || current.isEditable != node.editable) throw VisitMismatch("执行前控件内容已变化")
+            if (current.text?.toString().orEmpty() != node.text || current.contentDescription?.toString().orEmpty() != node.description || current.viewIdResourceName.orEmpty() != node.viewId || current.isEditable != node.editable) throw VisitReadPending("执行前控件内容已变化")
             val bounds = Rect().also { current.getBoundsInScreen(it) }
-            if (!current.isVisibleToUser || !current.isEnabled || UiBox(bounds.left, bounds.top, bounds.right, bounds.bottom) != node.bounds) throw VisitMismatch("执行前控件位置或状态已变化")
+            if (!current.isVisibleToUser || !current.isEnabled || UiBox(bounds.left, bounds.top, bounds.right, bounds.bottom) != node.bounds) throw VisitReadPending("执行前控件位置或状态已变化")
             val args = value?.let { Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, it) } }
             return foreground.sendIfTarget {
                 guardActionWindow(tree)

@@ -38,16 +38,20 @@ internal class AddressVisit(
         }
         val box = viewport(tree, container)
         if (!box.nonEmpty) throw VisitMismatch("走访表单滚动区域不可用")
-        val x = (box.left + box.right) / 2f
-        val height = box.bottom - box.top
-        val swipe = ClickPoint(0, x, box.top + height * .82f, type = ActionType.SWIPE, durationMs = 380,
-            endY = box.top + height * .22f)
-        surface.clear(listOf(box)) {
+        val surfaceBounds = tree.nodes.firstOrNull { it.path == "r" }?.bounds?.takeIf { it.nonEmpty } ?: box
+        surface.clear(listOf(surfaceBounds)) {
             recheck {
                 val fresh = bridge.captureForm(VisitFormRead.LOCATE_DESCRIPTION)
                 if (!tree.matchesWindow(fresh)) throw VisitReadPending("表单滚动区域已变化")
-                val current = descriptionScroller(fresh, descriptionField(fresh))
-                if (viewport(fresh, current) != box) throw VisitReadPending("表单滚动区域已变化")
+                val field = descriptionField(fresh)
+                if (field != null && visitFieldFullyVisible(fresh, field, true)) return@recheck
+                val current = descriptionScroller(fresh, field)
+                val currentBox = viewport(fresh, current)
+                if (!currentBox.nonEmpty) throw VisitReadPending("表单滚动区域已变化")
+                val x = (currentBox.left + currentBox.right) / 2f
+                val height = currentBox.bottom - currentBox.top
+                val swipe = ClickPoint(0, x, currentBox.top + height * .82f, type = ActionType.SWIPE, durationMs = 380,
+                    endY = currentBox.top + height * .22f)
                 gesture(fresh, swipe)
             }
         }

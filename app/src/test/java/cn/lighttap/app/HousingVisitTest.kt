@@ -336,7 +336,7 @@ class HousingVisitTest {
         advanceUntilIdle()
         assertEquals(runner.state.value.message, VisitStatus.COMPLETED, runner.state.value.status)
         assertEquals(2L, runner.state.value.rounds)
-        assertEquals(3, listReads)
+        assertEquals(5, listReads)
         if (debugging) {
             assertTrue(submissions.isEmpty())
             assertEquals(2, returns.size)
