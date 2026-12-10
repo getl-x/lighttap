@@ -120,6 +120,19 @@ class AndroidVisitDriver internal constructor(
     private val listReadTimeoutMs get() = task.listReadTimeoutMs
     private suspend fun captureList() = bridge.captureVisitList() ?: bridge.capture()
     private suspend fun readList(timeoutMs: Long = listReadTimeoutMs) = listObservations.read(timeoutMs)
+    private suspend fun readInitialList(): UiTree {
+        val timeoutMs = maxOf(listReadTimeoutMs, PENDING_LIST_INITIAL_READ_TIMEOUT_MS)
+        if (!task.usesAddressForm) return readList(timeoutMs)
+        return VisitObservation {
+            val tree = captureList()
+            if (!task.ownsList(tree)) {
+                if (tree.has("新增") || VisitTask.entries.any { it != task && it.usesAddressForm && it.ownsList(tree) })
+                    throw VisitMismatch("请打开当前走访任务的待办页")
+                throw VisitReadPending("待办列表标题暂不可读取")
+            }
+            tree
+        }.read(timeoutMs)
+    }
     private fun evidence(tree: UiTree) = task.formEvidence(tree)
     private fun expectedAddress(tree: UiTree) = task.expectedAddress(tree)
     private fun verifyValues(tree: UiTree) = contract.verifyValues(tree, formAddress ?: expectedAddress(tree))
@@ -212,7 +225,7 @@ class AndroidVisitDriver internal constructor(
             retryOpening = false
             preparedVisit = null
             if (pendingSubmission) throw VisitMismatch("仍有未确认提交，禁止开始下一轮")
-            val initial = readList(maxOf(listReadTimeoutMs, PENDING_LIST_INITIAL_READ_TIMEOUT_MS))
+            val initial = readInitialList()
             if (!task.ownsList(initial)) throw VisitMismatch("请打开当前走访任务的待办页")
             val empty = pendingListEmpty(initial, ::captureList)
             if (!empty && initial.visibleList && !contract.loading(initial) && pendingListSelected(initial)) {

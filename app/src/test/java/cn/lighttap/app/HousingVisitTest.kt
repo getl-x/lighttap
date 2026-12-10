@@ -40,6 +40,18 @@ class HousingVisitTest {
         assertFalse(addressPage.has("所有权人电话"))
     }
 
+    @Test fun finishScopeRetainsOpeningEvidenceWhileARealAddressOrWindowChangeStillFails() {
+        val open = editableForm()
+        val expected = housingFormEvidence(open)
+        val paths = VisitFormRead.FINISH.controlPaths(open, VisitTask.HOUSING)
+        val finished = open.copy(nodes = open.nodes.filter { it.path in paths })
+
+        assertTrue(expected.matches(housingFormEvidence(finished)))
+        assertNull(housingFormEvidence(finished).recordKey)
+        assertFalse(expected.matches(housingFormEvidence(editableForm(residence = "另一处住所"))))
+        assertFalse(expected.matches(housingFormEvidence(finished.copy(windowId = 2))))
+    }
+
     @Test fun addressWriteUsesTheCurrentInputAfterUnrelatedControlsRefresh() {
         val before = editableForm()
         val request = VisitContract(before.packageName).field(before, "检查地址")
@@ -207,10 +219,18 @@ class HousingVisitTest {
             override val lastClickDispatchMs get() = submissions.lastOrNull()?.first
             override suspend fun captureVisitList(): UiTree {
                 listReads++
-                return capture().copy(visibleList = true)
+                val tree = capture()
+                // The WebView can publish the pending tab before the task title.
+                val nodes = if (listReads == 1) tree.nodes.filterNot { it.path == "r/0" } else tree.nodes
+                return tree.copy(nodes = nodes, visibleList = true)
+            }
+            override suspend fun captureForm(read: VisitFormRead): UiTree {
+                val tree = capture()
+                val paths = read.controlPaths(tree, VisitTask.HOUSING)
+                return tree.copy(nodes = tree.nodes.filter { it.path in paths })
             }
             override suspend fun capture(): UiTree = if (onForm) {
-                val header = form("住所地址", if (submissions.isEmpty()) "" else address).nodes
+                val header = form("住所地址", if (openings.size == 1) address else "").nodes
                 val toolbarOffset = formReads++ % 2
                 UiTree(target, 1, header + listOf(
                     UiNode("r/header", bounds = UiBox(0, 192, 720, 275)),
@@ -262,6 +282,7 @@ class HousingVisitTest {
                         assertTrue("Debug may never click submit", !debugging)
                         assertEquals(AccessibilityNodeInfo.ACTION_CLICK, action)
                         assertEquals(VisitContract.DESCRIPTION, description)
+                        assertTrue(matchesVisitFormClick(VisitTask.HOUSING, tree, node, captureForm(VisitFormRead.FINISH)))
                         submissions += now() to checkAddress
                         onForm = false
                     }
@@ -269,6 +290,7 @@ class HousingVisitTest {
                         assertTrue(debugging)
                         assertEquals(AccessibilityNodeInfo.ACTION_CLICK, action)
                         assertEquals(VisitContract.DESCRIPTION, description)
+                        assertTrue(matchesVisitFormClick(VisitTask.HOUSING, tree, node, captureForm(VisitFormRead.FINISH)))
                         returns += now()
                         onForm = false
                     }
@@ -314,7 +336,7 @@ class HousingVisitTest {
         advanceUntilIdle()
         assertEquals(runner.state.value.message, VisitStatus.COMPLETED, runner.state.value.status)
         assertEquals(2L, runner.state.value.rounds)
-        assertEquals(2, listReads)
+        assertEquals(3, listReads)
         if (debugging) {
             assertTrue(submissions.isEmpty())
             assertEquals(2, returns.size)
@@ -322,7 +344,7 @@ class HousingVisitTest {
             assertTrue(returns[1] - returns[0] >= MIN_SUBMISSION_INTERVAL_MS)
             assertEquals("existing-formal-fence", fence.hash)
         } else {
-            assertEquals(listOf(VisitContract.ADDRESS, address), submissions.map { it.second })
+            assertEquals(listOf(address, VisitContract.ADDRESS), submissions.map { it.second })
             assertTrue(submissions[1].first - submissions[0].first >= MIN_SUBMISSION_INTERVAL_MS)
             assertNull(fence.hash)
         }

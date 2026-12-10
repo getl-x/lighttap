@@ -76,7 +76,11 @@ internal fun descriptionScroller(tree: UiTree, field: UiNode?): UiNode {
 }
 
 internal fun housingFormEvidence(tree: UiTree): VisitFormEvidence {
-    val residence = try { housingResidence(tree) } catch (_: VisitMismatch) { "" }
+    // A scoped read can omit the source row. Keep an actually blank address
+    // distinct from absent evidence so it cannot supersede the opening read.
+    val residence = try { housingResidence(tree) } catch (_: VisitMismatch) {
+        return VisitFormEvidence(tree.windowId, "", null)
+    }
     return VisitFormEvidence(tree.windowId, hashText("房屋走访:$residence"), residence.takeIf { it.isNotEmpty() }?.let(::hashText))
 }
 
